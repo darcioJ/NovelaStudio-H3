@@ -20,7 +20,7 @@ export interface ReferenciaEscolhida {
 
 export interface ReferenciaAlocada {
   slot: string
-  origem: TipoReferencia
+  origem: TipoReferencia | 'upload'
   entity_id: string
   nome: string
   angulo?: string | null
