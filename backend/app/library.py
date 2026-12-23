@@ -109,6 +109,7 @@ def initialize() -> None:
                     provider TEXT NOT NULL DEFAULT 'comfyui_local',
                     titulo TEXT NOT NULL,
                     progresso INTEGER NOT NULL DEFAULT 0,
+                    prioridade INTEGER NOT NULL DEFAULT 0,
                     mensagem TEXT,
                     payload_json TEXT NOT NULL,
                     result_json TEXT,
@@ -117,6 +118,9 @@ def initialize() -> None:
                 );
                 """
             )
+            cols = {row["name"] for row in conn.execute("PRAGMA table_info(queue_jobs)").fetchall()}
+            if "prioridade" not in cols:
+                conn.execute("ALTER TABLE queue_jobs ADD COLUMN prioridade INTEGER NOT NULL DEFAULT 0")
             conn.commit()
         _backup()
 
@@ -250,19 +254,80 @@ def list_takes() -> list[dict[str, Any]]:
         return [json.loads(row["metadata_json"]) for row in rows]
 
 
-def list_scene_takes(capitulo: int, cena: int) -> list[dict[str, Any]]:
+def list_scene_takes(capitulo: int, cena: int, only_approved: bool = False) -> list[dict[str, Any]]:
     with _lock, closing(_connect()) as conn:
         rows = conn.execute(
             "SELECT metadata_json FROM takes WHERE capitulo=? AND cena=? ORDER BY take ASC",
             (capitulo, cena),
         ).fetchall()
-        return [json.loads(row["metadata_json"]) for row in rows]
+        items = [json.loads(row["metadata_json"]) for row in rows]
+        return [item for item in items if item.get("aprovado")] if only_approved else items
+
+
+def list_chapter_takes(capitulo: int, only_approved: bool = False) -> list[dict[str, Any]]:
+    with _lock, closing(_connect()) as conn:
+        rows = conn.execute(
+            "SELECT metadata_json FROM takes WHERE capitulo=? ORDER BY cena ASC, take ASC",
+            (capitulo,),
+        ).fetchall()
+        items = [json.loads(row["metadata_json"]) for row in rows]
+        return [item for item in items if item.get("aprovado")] if only_approved else items
 
 
 def get_take(take_id: str) -> dict[str, Any] | None:
     with _lock, closing(_connect()) as conn:
         row = conn.execute("SELECT metadata_json FROM takes WHERE id=?", (take_id,)).fetchone()
         return json.loads(row["metadata_json"]) if row else None
+
+
+def update_take_meta(
+    take_id: str,
+    *,
+    aprovado: bool | None = None,
+    nota: str | None = None,
+) -> dict[str, Any] | None:
+    storage = get_storage_root()
+    with _lock:
+        with closing(_connect()) as conn:
+            row = conn.execute("SELECT output_video_path, metadata_json FROM takes WHERE id=?", (take_id,)).fetchone()
+            if not row:
+                return None
+            record = json.loads(row["metadata_json"])
+            if aprovado is not None:
+                record["aprovado"] = bool(aprovado)
+            if nota is not None:
+                record["nota"] = nota.strip() or None
+            conn.execute(
+                "UPDATE takes SET metadata_json=? WHERE id=?",
+                (json.dumps(record, ensure_ascii=False), take_id),
+            )
+            conn.commit()
+        sidecar = (storage / row["output_video_path"]).with_suffix(".json")
+        if sidecar.parent.is_dir():
+            write_atomic(sidecar, json.dumps(record, ensure_ascii=False, indent=2).encode("utf-8"))
+        _backup()
+        return record
+
+
+def delete_take(take_id: str) -> bool:
+    storage = get_storage_root().resolve()
+    with _lock:
+        with closing(_connect()) as conn:
+            row = conn.execute("SELECT output_video_path FROM takes WHERE id=?", (take_id,)).fetchone()
+            if not row:
+                return False
+            rel = row["output_video_path"]
+            conn.execute("DELETE FROM takes WHERE id=?", (take_id,))
+            conn.commit()
+        video_path = (storage / rel).resolve()
+        try:
+            video_path.relative_to(storage)
+            video_path.unlink(missing_ok=True)
+            video_path.with_suffix(".json").unlink(missing_ok=True)
+        except ValueError:
+            pass
+        _backup()
+        return True
 
 
 def save_take(
@@ -338,17 +403,36 @@ def save_image_frame(capitulo: int, cena: int, image_source: Path, metadata: dic
     return record
 
 
-def create_job(modo: str, titulo: str, payload: dict[str, Any], provider: str = "comfyui_local") -> dict[str, Any]:
+def create_job(
+    modo: str,
+    titulo: str,
+    payload: dict[str, Any],
+    provider: str = "comfyui_local",
+    prioridade: int = 0,
+) -> dict[str, Any]:
     job_id = str(uuid4())
     now = now_iso()
     with _lock:
         with closing(_connect()) as conn:
             conn.execute(
                 """
-                INSERT INTO queue_jobs(id,status,modo,provider,titulo,progresso,mensagem,payload_json,result_json,criado_em,atualizado_em)
-                VALUES(?,?,?,?,?,?,?,?,?,?,?)
+                INSERT INTO queue_jobs(id,status,modo,provider,titulo,progresso,prioridade,mensagem,payload_json,result_json,criado_em,atualizado_em)
+                VALUES(?,?,?,?,?,?,?,?,?,?,?,?)
                 """,
-                (job_id, "pendente", modo, provider, titulo, 0, None, json.dumps(payload, ensure_ascii=False), None, now, now),
+                (
+                    job_id,
+                    "pendente",
+                    modo,
+                    provider,
+                    titulo,
+                    0,
+                    int(prioridade),
+                    None,
+                    json.dumps(payload, ensure_ascii=False),
+                    None,
+                    now,
+                    now,
+                ),
             )
             conn.commit()
         _backup()
@@ -363,7 +447,7 @@ def get_job(job_id: str) -> dict[str, Any] | None:
 def list_jobs(limit: int = 100) -> list[dict[str, Any]]:
     with _lock, closing(_connect()) as conn:
         rows = conn.execute(
-            "SELECT * FROM queue_jobs ORDER BY criado_em DESC LIMIT ?",
+            "SELECT * FROM queue_jobs ORDER BY prioridade DESC, criado_em DESC LIMIT ?",
             (limit,),
         ).fetchall()
         return [item for row in rows if (item := _decode_job(row)) is not None]
@@ -372,9 +456,38 @@ def list_jobs(limit: int = 100) -> list[dict[str, Any]]:
 def next_pending_job() -> dict[str, Any] | None:
     with _lock, closing(_connect()) as conn:
         row = conn.execute(
-            "SELECT * FROM queue_jobs WHERE status='pendente' ORDER BY criado_em ASC LIMIT 1"
+            "SELECT * FROM queue_jobs WHERE status='pendente' ORDER BY prioridade DESC, criado_em ASC LIMIT 1"
         ).fetchone()
         return _decode_job(row)
+
+
+def prioritize_job(job_id: str) -> dict[str, Any] | None:
+    with _lock:
+        with closing(_connect()) as conn:
+            row = conn.execute("SELECT status FROM queue_jobs WHERE id=?", (job_id,)).fetchone()
+            if not row or row["status"] != "pendente":
+                return None
+            max_prio = conn.execute("SELECT COALESCE(MAX(prioridade), 0) FROM queue_jobs").fetchone()[0]
+            conn.execute(
+                "UPDATE queue_jobs SET prioridade=?, atualizado_em=? WHERE id=?",
+                (int(max_prio) + 1, now_iso(), job_id),
+            )
+            conn.commit()
+        _backup()
+    return get_job(job_id)
+
+
+def clear_finished_jobs() -> int:
+    with _lock:
+        with closing(_connect()) as conn:
+            cursor = conn.execute(
+                "DELETE FROM queue_jobs WHERE status IN ('concluido', 'erro', 'cancelado')"
+            )
+            conn.commit()
+            count = cursor.rowcount
+        if count:
+            _backup()
+        return count
 
 
 def update_job(

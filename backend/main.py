@@ -27,15 +27,20 @@ from app.config import (
 )
 from app.integrations import break_scene, config_status, elevenlabs_audio, optimize_prompt, update_secrets
 from app.library import (
+    clear_finished_jobs,
     delete_entity,
+    delete_take,
     get_entity,
     get_studio_settings,
     get_take,
+    list_chapter_takes,
     list_entities,
     list_jobs,
     list_scene_takes,
     list_takes,
+    prioritize_job,
     save_entity,
+    update_take_meta,
 )
 from app.queue_worker import GenerationError, QueueManager, execute_generation
 from app.storage import safe_filename, save_upload, write_atomic
@@ -103,6 +108,7 @@ class GenerateRequest(BaseModel):
     movimento: str = "medio"
     referencias: list[dict[str, Any]] = Field(default_factory=list)
     provider: Literal["comfyui_local", "wan3", "kling"] = "comfyui_local"
+    variacoes: int = Field(default=1, ge=1, le=4)
 
 
 class CharacterInput(BaseModel):
@@ -163,12 +169,19 @@ class ElevenLabsRequest(BaseModel):
 
 class ContinuityRequest(BaseModel):
     video_path: str
+    timestamp_s: float | None = Field(default=None, ge=0)
 
 
 class ConcatSceneRequest(BaseModel):
     resolucao: str = "720p"
     aspect_ratio: Literal["16:9", "9:16"] = "16:9"
     fps: int = Field(default=24, ge=12, le=60)
+    somente_aprovados: bool = False
+
+
+class TakeMetaUpdate(BaseModel):
+    aprovado: bool | None = None
+    nota: str | None = Field(default=None, max_length=2000)
 
 
 _WORKFLOW_FILES: dict[str, str] = {
@@ -313,6 +326,7 @@ async def upload_media(file: UploadFile = File(...)) -> dict[str, str]:
             ) from exc
         return {
             "arquivo_local": str(path),
+            "relative_path": path.relative_to(get_storage_root()).as_posix(),
             "nome_comfyui": target.name,
             "subfolder_comfyui": "",
             "tipo": "input",
@@ -491,19 +505,36 @@ def download_take(take_id: str) -> FileResponse:
     return FileResponse(path, media_type="video/mp4", filename=filename)
 
 
+@app.patch("/api/takes/{take_id}")
+def patch_take(take_id: str, payload: TakeMetaUpdate) -> dict[str, Any]:
+    updated = update_take_meta(take_id, aprovado=payload.aprovado, nota=payload.nota)
+    if not updated:
+        raise HTTPException(404, "Take não encontrado.")
+    return updated
+
+
+@app.delete("/api/takes/{take_id}")
+def remove_take(take_id: str) -> dict[str, bool]:
+    if not delete_take(take_id):
+        raise HTTPException(404, "Take não encontrado.")
+    return {"removido": True}
+
+
 @app.post("/api/scenes/{capitulo}/{cena}/concat")
 async def concat_scene(capitulo: int, cena: int, payload: ConcatSceneRequest | None = None) -> dict[str, Any]:
     if capitulo < 1 or cena < 1:
         raise HTTPException(400, "Capítulo e cena devem ser positivos.")
-    takes = list_scene_takes(capitulo, cena)
+    opts = payload or ConcatSceneRequest()
+    takes = list_scene_takes(capitulo, cena, only_approved=opts.somente_aprovados)
     if not takes:
-        raise HTTPException(404, "Nenhum take salvo encontrado para esta cena.")
+        detail = "Nenhum take aprovado encontrado nesta cena." if opts.somente_aprovados else "Nenhum take salvo encontrado para esta cena."
+        raise HTTPException(404, detail)
     storage = get_storage_root()
     video_paths = [_stored_path(item["output_video_path"]) for item in takes]
-    opts = payload or ConcatSceneRequest()
     width, height = _resolution_dims(opts.resolucao, opts.aspect_ratio)
     scene_dir = storage / "Capítulos" / f"Cap_{capitulo:02d}" / f"Cena_{cena:02d}"
-    output_path = scene_dir / f"Cena_{cena:02d}_Completa.mp4"
+    suffix = "_Aprovados" if opts.somente_aprovados else ""
+    output_path = scene_dir / f"Cena_{cena:02d}_Completa{suffix}.mp4"
     try:
         await concat_takes_ffmpeg(video_paths, output_path, width=width, height=height, fps=opts.fps)
     except (ValueError, RuntimeError) as exc:
@@ -513,6 +544,40 @@ async def concat_scene(capitulo: int, cena: int, payload: ConcatSceneRequest | N
         "capitulo": capitulo,
         "cena": cena,
         "takes_unidos": len(video_paths),
+        "somente_aprovados": opts.somente_aprovados,
+        "output_video_path": relative,
+        "download_url": f"./api/files/{relative}",
+    }
+
+
+@app.post("/api/chapters/{capitulo}/concat")
+async def concat_chapter(capitulo: int, payload: ConcatSceneRequest | None = None) -> dict[str, Any]:
+    if capitulo < 1:
+        raise HTTPException(400, "Capítulo deve ser positivo.")
+    opts = payload or ConcatSceneRequest()
+    takes = list_chapter_takes(capitulo, only_approved=opts.somente_aprovados)
+    if not takes:
+        detail = (
+            "Nenhum take aprovado encontrado neste capítulo."
+            if opts.somente_aprovados
+            else "Nenhum take salvo encontrado para este capítulo."
+        )
+        raise HTTPException(404, detail)
+    storage = get_storage_root()
+    video_paths = [_stored_path(item["output_video_path"]) for item in takes]
+    width, height = _resolution_dims(opts.resolucao, opts.aspect_ratio)
+    chapter_dir = storage / "Capítulos" / f"Cap_{capitulo:02d}"
+    suffix = "_Aprovados" if opts.somente_aprovados else ""
+    output_path = chapter_dir / f"Cap_{capitulo:02d}_Completo{suffix}.mp4"
+    try:
+        await concat_takes_ffmpeg(video_paths, output_path, width=width, height=height, fps=opts.fps)
+    except (ValueError, RuntimeError) as exc:
+        raise HTTPException(500, str(exc)) from exc
+    relative = output_path.relative_to(storage).as_posix()
+    return {
+        "capitulo": capitulo,
+        "takes_unidos": len(video_paths),
+        "somente_aprovados": opts.somente_aprovados,
         "output_video_path": relative,
         "download_url": f"./api/files/{relative}",
     }
@@ -602,15 +667,21 @@ async def estimate_frames(request: FrameEstimateRequest) -> dict[str, float | in
 @app.post("/api/continuity/last-frame")
 async def extract_last_frame(payload: ContinuityRequest) -> dict[str, str]:
     source = _stored_path(payload.video_path)
-    target = source.parent / f"{source.stem}_ultimo_frame.png"
+    if payload.timestamp_s is not None:
+        ms = int(round(payload.timestamp_s * 1000))
+        target = source.parent / f"{source.stem}_frame_{ms}ms.png"
+        seek_args = ["-ss", f"{payload.timestamp_s:.3f}"]
+    else:
+        target = source.parent / f"{source.stem}_ultimo_frame.png"
+        seek_args = ["-sseof", "-0.1"]
     temporary = target.with_name(f".{target.stem}.tmp.png")
     command = [
         "ffmpeg",
+        "-y",
         "-hide_banner",
         "-loglevel",
         "error",
-        "-sseof",
-        "-0.1",
+        *seek_args,
         "-i",
         str(source),
         "-frames:v",
@@ -710,19 +781,16 @@ async def generate_elevenlabs_audio(payload: ElevenLabsRequest) -> dict[str, Any
                 503,
                 f"Áudio gerado, mas não foi sincronizado ao ComfyUI; configure COMFYUI_INPUT_DIR: {exc}",
             ) from exc
-        return {**result, "nome_comfyui": synced.name}
+        return {
+            **result,
+            "relative_path": destination.relative_to(get_storage_root()).as_posix(),
+            "nome_comfyui": synced.name,
+        }
     except (RuntimeError, ValueError) as exc:
         raise HTTPException(502 if isinstance(exc, RuntimeError) else 422, str(exc)) from exc
 
 
-@app.get("/api/queue")
-def get_queue() -> list[dict[str, Any]]:
-    return list_jobs()
-
-
-@app.post("/api/queue", status_code=202)
-async def enqueue_generation(request: GenerateRequest) -> dict[str, Any]:
-    payload = request.model_dump()
+def _validate_queue_payload(payload: dict[str, Any]) -> None:
     if payload["modo"] == "i2v" and payload["provider"] == "comfyui_local":
         first = (payload["bindings"] or {}).get("first_frame")
         if not first or first.get("value") in (None, ""):
@@ -736,7 +804,47 @@ async def enqueue_generation(request: GenerateRequest) -> dict[str, Any]:
                 422,
                 "Informe ao menos um prompt, uma referência visual ou um áudio para gerar no Modo Omni.",
             )
+
+
+@app.get("/api/queue")
+def get_queue() -> list[dict[str, Any]]:
+    return list_jobs()
+
+
+@app.delete("/api/queue/finished")
+def delete_finished_queue_jobs() -> dict[str, int]:
+    return {"removidos": clear_finished_jobs()}
+
+
+@app.post("/api/queue/batch", status_code=202)
+async def enqueue_batch_generation(request: GenerateRequest) -> dict[str, Any]:
+    payload = request.model_dump()
+    _validate_queue_payload(payload)
+    jobs = await queue_manager.enqueue_batch(payload, variacoes=request.variacoes)
+    return {"jobs": jobs, "total": len(jobs)}
+
+
+@app.post("/api/queue", status_code=202)
+async def enqueue_generation(request: GenerateRequest) -> dict[str, Any]:
+    payload = request.model_dump()
+    _validate_queue_payload(payload)
     return await queue_manager.enqueue(payload)
+
+
+@app.post("/api/queue/{job_id}/retry", status_code=202)
+async def retry_queue_job(job_id: str) -> dict[str, Any]:
+    try:
+        return await queue_manager.retry(job_id)
+    except GenerationError as exc:
+        raise HTTPException(exc.status_code, str(exc)) from exc
+
+
+@app.post("/api/queue/{job_id}/prioritize")
+def prioritize_queue_job(job_id: str) -> dict[str, Any]:
+    updated = prioritize_job(job_id)
+    if not updated:
+        raise HTTPException(404, "Apenas jobs pendentes podem ser priorizados.")
+    return updated
 
 
 @app.post("/api/queue/{job_id}/cancel")

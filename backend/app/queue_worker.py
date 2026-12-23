@@ -419,6 +419,37 @@ class QueueManager:
         self._wakeup.set()
         return job
 
+    async def enqueue_batch(self, payload: dict[str, Any], variacoes: int = 1) -> list[dict[str, Any]]:
+        count = max(1, min(4, int(variacoes)))
+        base_seed = payload.get("seed")
+        if base_seed is None:
+            base_seed = 42
+        jobs: list[dict[str, Any]] = []
+        base_title = str(payload.get("titulo") or "")
+        for idx in range(count):
+            clone = json.loads(json.dumps(payload))
+            if count > 1:
+                next_seed = int(base_seed) + idx
+                clone["seed"] = next_seed
+                if isinstance(clone.get("bindings"), dict) and "seed" in clone["bindings"]:
+                    clone["bindings"]["seed"]["value"] = next_seed
+                suffix = f" (var. {idx + 1}/{count})"
+                clone["titulo"] = f"{base_title}{suffix}" if base_title else None
+            jobs.append(await self.enqueue(clone))
+        return jobs
+
+    async def retry(self, job_id: str) -> dict[str, Any]:
+        job = get_job(job_id)
+        if not job:
+            raise GenerationError("Job não encontrado na fila.", 404)
+        if job["status"] not in {"erro", "cancelado"}:
+            raise GenerationError("Apenas jobs com erro ou cancelados podem ser re-enfileirados.", 422)
+        payload = json.loads(json.dumps(job["payload"]))
+        title = str(job.get("titulo") or "Take")
+        if "(retry)" not in title:
+            payload["titulo"] = f"{title} (retry)"
+        return await self.enqueue(payload)
+
     async def cancel(self, job_id: str) -> dict[str, Any]:
         job = get_job(job_id)
         if not job:
