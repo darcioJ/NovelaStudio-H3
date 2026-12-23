@@ -1,592 +1,526 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from 'react'
 import {
-  Activity,
   Aperture,
   AudioLines,
-  BookOpen,
-  ChevronDown,
+  ChevronRight,
   Film,
   ImagePlus,
   LoaderCircle,
   Mic2,
-  Play,
   Plus,
   RefreshCw,
-  Send,
   Settings2,
-  ShieldCheck,
   Sparkles,
   Upload,
   X,
-  Volume2,
-  VolumeX,
-  Move,
-  ChevronRight,
-} from "lucide-react";
-import TopBar from "./components/TopBar";
-import LeftToolbar from "./components/LeftToolbar";
-import StagePreview from "./components/StagePreview";
-import RightAssistantPanel from "./components/RightAssistantPanel";
-import TimelineBar from "./components/TimelineBar";
-import CastLibraryView from "./components/CastLibraryView";
-import SettingsView from "./components/SettingsView";
-import { DropSurface, FieldSelect, FrameUpload } from "./components/MediaInputs";
-import { ReferencePicker } from "./components/ReferencePicker";
-import { SceneCard, TimelineTake } from "./components/TakeCards";
-import { OptimizationModal, WorkflowModal } from "./components/WorkflowModals";
-import { errorMessage, formatSeconds, referencePreview, resolutionDimensions } from "./components/formatters";
-import { api, mediaUrl, takeFromResponse, wsQueueUrl } from "./services/api";
+} from 'lucide-react'
+import CastLibraryView from './components/CastLibraryView'
+import DirectorView from './components/DirectorView'
+import ImageStudioView from './components/ImageStudioView'
+import LeftToolbar from './components/LeftToolbar'
+import { DropSurface, FieldSelect, FrameUpload } from './components/MediaInputs'
+import { ReferencePicker } from './components/ReferencePicker'
+import SettingsView from './components/SettingsView'
+import TimelineQueueDock from './components/TimelineQueueDock'
+import TopBar from './components/TopBar'
+import { OptimizationModal, WorkflowModal } from './components/WorkflowModals'
+import { errorMessage, extractVram, formatSeconds, referencePreview, resolutionDimensions } from './components/formatters'
+import { useQueueSocket } from './hooks/useQueueSocket'
+import { api, mediaUrl } from './services/api'
 import type {
   Aba,
   Angulo,
   CalculoFrames,
   Entidade,
+  HealthResponse,
+  ImagemGerada,
+  ModoWorkflow,
+  ProvedorVideo,
+  QueueJob,
+  QueueSocketEvent,
   ReferenciaAlocada,
   ReferenciaEscolhida,
+  StudioConfig,
   TakeRoteiro,
   TakeSalvo,
-  TrabalhoFila,
   WorkflowConfig,
-} from "./types";
+} from './types'
 
-const angleLabels: Record<Angulo, string> = {
-  close: "Close",
-  frente: "Frente",
-  perfil: "Perfil",
-  costas: "Costas",
-};
-const blankWorkflow = (): WorkflowConfig => ({ workflow: {}, bindings: {} });
-
+const SILENT_TAG = '[SILENT FOOTAGE, NO DIALOGUE, LIPS REMAIN CLOSED]'
+const blankWorkflow = (): WorkflowConfig => ({ workflow: {}, bindings: {} })
+const angleLabels: Record<Angulo, string> = { close: 'Close', frente: 'Frente', perfil: 'Perfil', costas: 'Costas' }
 
 interface UploadReference {
-  slot: number;
-  arquivoLocal: string;
-  comfyName: string;
-  previewUrl: string;
-  nome: string;
+  slot: number
+  arquivoLocal: string
+  comfyName: string
+  previewUrl: string
+  nome: string
+  isBlob: boolean
 }
 
 function fromStorage(key: string): WorkflowConfig {
   try {
-    const saved = localStorage.getItem(key);
-    return saved ? (JSON.parse(saved) as WorkflowConfig) : blankWorkflow();
+    const saved = localStorage.getItem(key)
+    return saved ? (JSON.parse(saved) as WorkflowConfig) : blankWorkflow()
   } catch {
-    return blankWorkflow();
+    return blankWorkflow()
   }
 }
 
-function App() {
-  const [aba, setAba] = useState<Aba>("i2v");
-  const [cast, setCast] = useState<Entidade[]>([]);
-  const [locations, setLocations] = useState<Entidade[]>([]);
-  const [online, setOnline] = useState(false);
-  const [wsOnline, setWsOnline] = useState(false);
-  const [toast, setToast] = useState("");
-  const [jobs, setJobs] = useState<TrabalhoFila[]>([]);
-  const [takes, setTakes] = useState<TakeSalvo[]>([]);
-  const [workflowI2v, setWorkflowI2v] = useState<WorkflowConfig>(() =>
-    fromStorage("novela-workflow-i2v"),
-  );
-  const [workflowOmni, setWorkflowOmni] = useState<WorkflowConfig>(() =>
-    fromStorage("novela-workflow-omni"),
-  );
-  const [showWorkflow, setShowWorkflow] = useState(false);
+function randomSeed(): number {
+  return Math.floor(Math.random() * 2_000_000_000) + 1
+}
 
-  const [prompt, setPrompt] = useState("");
-  const [promptBeforeOptimization, setPromptBeforeOptimization] = useState<
-    string | null
-  >(null);
-  const [seed, setSeed] = useState(
-    () => Math.floor(Math.random() * 2_000_000_000) + 1,
-  );
-  const [resolucao, setResolucao] = useState("720p");
-  const [aspectRatio, setAspectRatio] = useState<"16:9" | "9:16">("16:9");
-  const [movimento, setMovimento] = useState("medio");
-  const [duracao, setDuracao] = useState(5);
-  const [capitulo, setCapitulo] = useState(1);
-  const [cena, setCena] = useState(1);
-  const [firstFrame, setFirstFrame] = useState("");
-  const [lastFrame, setLastFrame] = useState("");
-  const [firstFrameFile, setFirstFrameFile] = useState("");
-  const [lastFrameFile, setLastFrameFile] = useState("");
-  const [activeFrame, setActiveFrame] = useState<"first" | "last">("first");
-  const [selectedTake, setSelectedTake] = useState<TakeSalvo | null>(null);
-  const [muted, setMuted] = useState(true);
-  const [omniUploads, setOmniUploads] = useState<
-    Record<number, UploadReference>
-  >({});
-  const [audioPath, setAudioPath] = useState("");
-  const [audioComfyName, setAudioComfyName] = useState("");
-  const [audioCalc, setAudioCalc] = useState<CalculoFrames | null>(null);
-  const [audioBusy, setAudioBusy] = useState(false);
-  const [ttsText, setTtsText] = useState("");
-  const [chosenRefs, setChosenRefs] = useState<ReferenciaEscolhida[]>([]);
-  const [allocatedRefs, setAllocatedRefs] = useState<ReferenciaAlocada[]>([]);
-  const [includeAnchors, setIncludeAnchors] = useState(false);
-  const [optimizing, setOptimizing] = useState(false);
-  const [optimization, setOptimization] = useState<{
-    prompt_otimizado: string;
-    avisos: string[];
-  } | null>(null);
+export default function App() {
+  const [aba, setAba] = useState<Aba>('i2v')
+  const [cast, setCast] = useState<Entidade[]>([])
+  const [locations, setLocations] = useState<Entidade[]>([])
+  const [health, setHealth] = useState<HealthResponse | null>(null)
+  const [toast, setToast] = useState('')
+  const [jobs, setJobs] = useState<QueueJob[]>([])
+  const [takes, setTakes] = useState<TakeSalvo[]>([])
+  const [lastImage, setLastImage] = useState<ImagemGerada | null>(null)
+  const [concatBusy, setConcatBusy] = useState(false)
+  const [freeingVram, setFreeingVram] = useState(false)
 
-  const [sceneDescription, setSceneDescription] = useState("");
-  const [sceneTakes, setSceneTakes] = useState<TakeRoteiro[]>([]);
-  const [sceneBusy, setSceneBusy] = useState(false);
-  const [entityKind, setEntityKind] = useState<"character" | "location">(
-    "character",
-  );
-  const [editing, setEditing] = useState<Entidade | null>(null);
-  const [entityName, setEntityName] = useState("");
-  const [anchor, setAnchor] = useState("");
-  const [voiceId, setVoiceId] = useState("");
-  const [savingEntity, setSavingEntity] = useState(false);
-  const [selectedVoiceCharacter, setSelectedVoiceCharacter] = useState("");
-  const [config, setConfig] = useState<{
-    gemini_api_key: { configured: boolean; mascara: string | null };
-    elevenlabs_api_key: { configured: boolean; mascara: string | null };
-    gemini_model: string;
-  } | null>(null);
-  const [geminiKey, setGeminiKey] = useState("");
-  const [elevenKey, setElevenKey] = useState("");
-  const [savingConfig, setSavingConfig] = useState(false);
+  const [workflows, setWorkflows] = useState<Record<ModoWorkflow, WorkflowConfig>>(() => ({
+    i2v: fromStorage('novela-workflow-i2v'),
+    omni: fromStorage('novela-workflow-omni'),
+    t2v: fromStorage('novela-workflow-t2v'),
+    image: fromStorage('novela-workflow-image'),
+  }))
+  const [showWorkflow, setShowWorkflow] = useState(false)
+
+  const [prompt, setPrompt] = useState('')
+  const [promptBeforeOptimization, setPromptBeforeOptimization] = useState<string | null>(null)
+  const [imagePrompt, setImagePrompt] = useState('')
+  const [seed, setSeed] = useState<number>(randomSeed)
+  const [resolucao, setResolucao] = useState('720p')
+  const [aspectRatio, setAspectRatio] = useState<'16:9' | '9:16'>('16:9')
+  const [movimento, setMovimento] = useState('medio')
+  const [duracao, setDuracao] = useState(5)
+  const [capitulo, setCapitulo] = useState(1)
+  const [cena, setCena] = useState(1)
+  const [provider, setProvider] = useState<ProvedorVideo>('comfyui_local')
+  const [breathingRoom, setBreathingRoom] = useState(1.5)
+  const [defaultFps, setDefaultFps] = useState(24)
+
+  const [firstFrame, setFirstFrame] = useState('')
+  const [lastFrame, setLastFrame] = useState('')
+  const [firstFramePreview, setFirstFramePreview] = useState('')
+  const [lastFramePreview, setLastFramePreview] = useState('')
+  const [activeFrame, setActiveFrame] = useState<'first' | 'last'>('first')
+  const [selectedTake, setSelectedTake] = useState<TakeSalvo | null>(null)
+  const [muted, setMuted] = useState(true)
+
+  const [omniUploads, setOmniUploads] = useState<Record<number, UploadReference>>({})
+  const [audioPath, setAudioPath] = useState('')
+  const [audioComfyName, setAudioComfyName] = useState('')
+  const [audioCalc, setAudioCalc] = useState<CalculoFrames | null>(null)
+  const [audioBusy, setAudioBusy] = useState(false)
+  const [elevenMode, setElevenMode] = useState<'tts' | 'sts'>('tts')
+  const [ttsText, setTtsText] = useState('')
+  const [selectedVoiceCharacter, setSelectedVoiceCharacter] = useState('')
+
+  const [chosenRefs, setChosenRefs] = useState<ReferenciaEscolhida[]>([])
+  const [allocatedRefs, setAllocatedRefs] = useState<ReferenciaAlocada[]>([])
+  const [includeAnchors, setIncludeAnchors] = useState(false)
+  const [optimizing, setOptimizing] = useState(false)
+  const [optimization, setOptimization] = useState<{ prompt_otimizado: string; avisos: string[] } | null>(null)
+
+  const [sceneDescription, setSceneDescription] = useState('')
+  const [sceneTakes, setSceneTakes] = useState<TakeRoteiro[]>([])
+  const [sceneBusy, setSceneBusy] = useState(false)
+
+  const [entityKind, setEntityKind] = useState<'character' | 'location'>('character')
+  const [editing, setEditing] = useState<Entidade | null>(null)
+  const [entityName, setEntityName] = useState('')
+  const [anchor, setAnchor] = useState('')
+  const [voiceId, setVoiceId] = useState('')
+  const [savingEntity, setSavingEntity] = useState(false)
+
+  const [config, setConfig] = useState<StudioConfig | null>(null)
+  const [geminiKey, setGeminiKey] = useState('')
+  const [elevenKey, setElevenKey] = useState('')
+  const [wan3Key, setWan3Key] = useState('')
+  const [klingKey, setKlingKey] = useState('')
+  const [savingConfig, setSavingConfig] = useState(false)
+
+  const blobUrlsRef = useRef<Set<string>>(new Set())
+  const trackBlob = (url: string) => {
+    blobUrlsRef.current.add(url)
+    return url
+  }
+  const revokeBlob = (url: string) => {
+    if (url.startsWith('blob:') && blobUrlsRef.current.has(url)) {
+      URL.revokeObjectURL(url)
+      blobUrlsRef.current.delete(url)
+    }
+  }
+
+  useEffect(() => {
+    const urls = blobUrlsRef.current
+    return () => {
+      urls.forEach((url) => URL.revokeObjectURL(url))
+      urls.clear()
+    }
+  }, [])
+
+  const notify = useCallback((message: string) => setToast(message), [])
 
   const refreshLibrary = useCallback(async () => {
     try {
-      const [characters, places] = await Promise.all([
-        api.cast(),
-        api.locations(),
-      ]);
-      setCast(characters);
-      setLocations(places);
+      const [characters, places] = await Promise.all([api.cast(), api.locations()])
+      setCast(characters)
+      setLocations(places)
     } catch (error) {
-      notify(errorMessage(error));
+      notify(errorMessage(error))
     }
-  }, []);
+  }, [notify])
+
+  const refreshQueue = useCallback(async () => {
+    try {
+      setJobs(await api.queueList())
+    } catch {
+      /* ignora erro transitório */
+    }
+  }, [])
+
+  const refreshTakes = useCallback(async () => {
+    try {
+      setTakes(await api.takes())
+    } catch {
+      /* ignora erro transitório */
+    }
+  }, [])
+
+  const handleSocketEvent = useCallback(
+    (event: QueueSocketEvent) => {
+      void refreshQueue()
+      if (event.status === 'concluido') {
+        if (event.take) {
+          setTakes((current) => [event.take!, ...current.filter((item) => item.id !== event.take!.id)])
+          setSelectedTake(event.take)
+          notify(`Take ${String(event.take.take).padStart(2, '0')} concluído e salvo no Drive.`)
+        }
+        if (event.imagem) {
+          setLastImage(event.imagem)
+          notify('Frame auxiliar gerado com sucesso.')
+        }
+      } else if (event.status === 'erro' && event.mensagem) {
+        notify(event.mensagem)
+      }
+    },
+    [notify, refreshQueue],
+  )
+
+  const wsOnline = useQueueSocket(handleSocketEvent)
 
   useEffect(() => {
-    void refreshLibrary();
+    void refreshLibrary()
+    void refreshTakes()
+    void refreshQueue()
     void api
-      .takes()
-      .then(setTakes)
-      .catch(() => undefined);
-    if (!localStorage.getItem("novela-workflow-i2v"))
-      void api
-        .workflow("i2v")
-        .then((value) =>
-          setWorkflowI2v({
-            workflow: value.workflow,
-            bindings: value.bindings,
-          }),
-        )
-        .catch((error) => notify(errorMessage(error)));
-    if (!localStorage.getItem("novela-workflow-omni"))
-      void api
-        .workflow("omni")
-        .then((value) =>
-          setWorkflowOmni({
-            workflow: value.workflow,
-            bindings: value.bindings,
-          }),
-        )
-        .catch((error) => notify(errorMessage(error)));
-    void api
-      .health()
-      .then((result) => setOnline(result.comfyui === "conectado"))
-      .catch(() => setOnline(false));
-    const timer = window.setInterval(() => {
+      .config()
+      .then((cfg) => {
+        setConfig(cfg)
+        setDefaultFps(cfg.default_fps)
+        setBreathingRoom(cfg.default_breathing_room_s)
+      })
+      .catch(() => undefined)
+
+    ;(['i2v', 'omni', 't2v', 'image'] as ModoWorkflow[]).forEach((mode) => {
+      if (!localStorage.getItem(`novela-workflow-${mode}`)) {
+        void api
+          .workflow(mode)
+          .then((res) => setWorkflows((prev) => ({ ...prev, [mode]: { workflow: res.workflow, bindings: res.bindings } })))
+          .catch(() => undefined)
+      }
+    })
+
+    const pollHealth = () => {
       void api
         .health()
-        .then((result) => setOnline(result.comfyui === "conectado"))
-        .catch(() => setOnline(false));
-    }, 12000);
-    return () => window.clearInterval(timer);
-  }, [refreshLibrary]);
+        .then(setHealth)
+        .catch(() => setHealth(null))
+    }
+    pollHealth()
+    const timer = window.setInterval(pollHealth, 12000)
+    return () => window.clearInterval(timer)
+  }, [refreshLibrary, refreshQueue, refreshTakes])
 
   useEffect(() => {
-    let socket: WebSocket | undefined;
-    let retryTimer = 0;
-    let retry = 0;
-    let cancelled = false;
-    const connect = () => {
-      if (cancelled) return;
-      socket = new WebSocket(wsQueueUrl());
-      socket.onopen = () => {
-        setWsOnline(true);
-        retry = 0;
-      };
-      socket.onclose = () => {
-        setWsOnline(false);
-        if (!cancelled)
-          retryTimer = window.setTimeout(
-            connect,
-            Math.min(7000, 600 * 2 ** retry++),
-          );
-      };
-      socket.onerror = () => socket?.close();
-      socket.onmessage = (event) => {
-        try {
-          const data = JSON.parse(event.data as string) as {
-            status?: string;
-            mensagem?: string;
-            take?: TakeSalvo | null;
-            progresso?: number;
-          };
-          if (!data.status || data.status === "conectado") return;
-          setJobs((current) => {
-            const index = current.findIndex(
-              (item) => item.status === "executando",
-            );
-            if (index < 0) return current;
-            const next = [...current];
-            next[index] = {
-              ...next[index],
-              status:
-                data.status === "concluido"
-                  ? "concluido"
-                  : data.status === "erro"
-                    ? "erro"
-                    : "executando",
-              progresso: data.progresso ?? next[index].progresso,
-              mensagem: data.mensagem,
-              take: data.take || next[index].take,
-            };
-            return next;
-          });
-        } catch {
-          /* ignora evento inválido */
-        }
-      };
-    };
-    connect();
-    return () => {
-      cancelled = true;
-      window.clearTimeout(retryTimer);
-      socket?.close();
-    };
-  }, []);
+    if (!toast) return
+    const id = window.setTimeout(() => setToast(''), 4500)
+    return () => window.clearTimeout(id)
+  }, [toast])
 
-  useEffect(() => {
-    if (!toast) return;
-    const id = window.setTimeout(() => setToast(""), 4200);
-    return () => window.clearTimeout(id);
-  }, [toast]);
+  const online = health?.comfyui === 'conectado'
+  const vram = extractVram(health)
+  const pendingCount = jobs.filter((job) => job.status === 'pendente' || job.status === 'executando').length
+  const activeWorkflowMode: ModoWorkflow = aba === 'omni' ? 'omni' : aba === 'imagem' ? 'image' : 'i2v'
 
-  function notify(message: string) {
-    setToast(message);
-  }
-
-  async function uploadFrame(file: File, final = false) {
+  async function uploadFrame(file: File, isFinal = false) {
     try {
-      const result = await api.upload(file);
-      const comfyName = result.subfolder_comfyui
-        ? `${result.subfolder_comfyui}/${result.nome_comfyui}`
-        : result.nome_comfyui;
-      if (final) {
-        setLastFrame(comfyName);
-        setLastFrameFile(URL.createObjectURL(file));
+      const result = await api.upload(file)
+      const comfyName = result.subfolder_comfyui ? `${result.subfolder_comfyui}/${result.nome_comfyui}` : result.nome_comfyui
+      const preview = trackBlob(URL.createObjectURL(file))
+      if (isFinal) {
+        revokeBlob(lastFramePreview)
+        setLastFrame(comfyName)
+        setLastFramePreview(preview)
       } else {
-        setFirstFrame(comfyName);
-        setFirstFrameFile(URL.createObjectURL(file));
+        revokeBlob(firstFramePreview)
+        setFirstFrame(comfyName)
+        setFirstFramePreview(preview)
       }
-      notify(
-        final
-          ? "Frame final enviado ao ComfyUI."
-          : "Frame inicial enviado ao ComfyUI.",
-      );
+      notify(isFinal ? 'Frame final enviado ao ComfyUI.' : 'Frame inicial enviado ao ComfyUI.')
     } catch (error) {
-      notify(errorMessage(error));
+      notify(errorMessage(error))
     }
   }
 
   async function uploadOmniReference(file: File, requestedSlot?: number) {
-    if (
-      !/^image\/(png|jpeg|webp)$/.test(file.type) &&
-      !/\.(png|jpe?g|webp)$/i.test(file.name)
-    ) {
-      notify("Use uma imagem PNG, JPG ou WebP como referência.");
-      return;
+    if (!/^image\/(png|jpeg|webp)$/.test(file.type) && !/\.(png|jpe?g|webp)$/i.test(file.name)) {
+      notify('Use uma imagem PNG, JPG ou WebP como referência.')
+      return
     }
-    const occupied = new Set(Object.keys(omniUploads).map(Number));
-    const slot =
-      requestedSlot ||
-      Array.from({ length: 9 }, (_, index) => index + 1).find(
-        (index) => !occupied.has(index),
-      );
+    const occupied = new Set(Object.keys(omniUploads).map(Number))
+    const slot = requestedSlot || Array.from({ length: 9 }, (_, i) => i + 1).find((i) => !occupied.has(i))
     if (!slot) {
-      notify("As nove referências Omni já estão preenchidas.");
-      return;
+      notify('Os nove slots @image1..@image9 já estão preenchidos.')
+      return
     }
     try {
-      const result = await api.upload(file);
-      const comfyName = result.subfolder_comfyui
-        ? `${result.subfolder_comfyui}/${result.nome_comfyui}`
-        : result.nome_comfyui;
-      setOmniUploads((current) => ({
-        ...current,
-        [slot]: {
-          slot,
-          arquivoLocal: result.arquivo_local,
-          comfyName,
-          previewUrl: URL.createObjectURL(file),
-          nome: file.name,
-        },
-      }));
-      notify(`Imagem enviada para @image${slot}.`);
+      const result = await api.upload(file)
+      const comfyName = result.subfolder_comfyui ? `${result.subfolder_comfyui}/${result.nome_comfyui}` : result.nome_comfyui
+      const preview = trackBlob(URL.createObjectURL(file))
+      setOmniUploads((current) => {
+        if (current[slot]?.isBlob) revokeBlob(current[slot].previewUrl)
+        return {
+          ...current,
+          [slot]: { slot, arquivoLocal: result.arquivo_local, comfyName, previewUrl: preview, nome: file.name, isBlob: true },
+        }
+      })
+      notify(`Imagem enviada para @image${slot}.`)
     } catch (error) {
-      notify(errorMessage(error));
+      notify(errorMessage(error))
     }
   }
 
-  async function prepareReferences(
-    promptValue: string,
-    includeUploads: boolean,
-  ) {
-    let nextPrompt = promptValue;
-    let libraryRefs: ReferenciaAlocada[] = [];
+  async function prepareReferences(promptValue: string, includeUploads: boolean) {
+    let nextPrompt = promptValue
+    let libraryRefs: ReferenciaAlocada[] = []
     if (chosenRefs.length) {
-      const result = await api.allocate(
-        chosenRefs,
-        promptValue,
-        includeAnchors,
-      );
-      libraryRefs = result.referencias;
-      nextPrompt = result.prompt;
+      const result = await api.allocate(chosenRefs, promptValue, includeAnchors)
+      libraryRefs = result.referencias
+      nextPrompt = result.prompt
     }
-    const uploads = includeUploads ? Object.values(omniUploads) : [];
-    const occupied = new Set(uploads.map((item) => item.slot));
-    let nextSlot = 1;
+    const uploads = includeUploads ? Object.values(omniUploads) : []
+    const occupied = new Set(uploads.map((item) => item.slot))
+    let nextSlot = 1
     const remappedLibrary = libraryRefs.map((item) => {
-      while (occupied.has(nextSlot)) nextSlot += 1;
-      const slot = nextSlot++;
-      occupied.add(slot);
-      return { ...item, slot: `@image${slot}` };
-    });
+      while (occupied.has(nextSlot)) nextSlot += 1
+      const slot = nextSlot++
+      occupied.add(slot)
+      return { ...item, slot: `@image${slot}` }
+    })
     const directRefs: ReferenciaAlocada[] = uploads.map((item) => ({
       slot: `@image${item.slot}`,
-      origem: "upload",
+      origem: 'upload',
       entity_id: `upload-${item.slot}`,
       nome: item.nome,
       path: item.arquivoLocal,
-      prompt_ancora_en: "",
+      prompt_ancora_en: '',
       comfy_valor: item.comfyName,
-    }));
+    }))
     return {
-      referencias: [...remappedLibrary, ...directRefs].sort(
-        (a, b) => Number(a.slot.slice(6)) - Number(b.slot.slice(6)),
-      ),
+      referencias: [...remappedLibrary, ...directRefs].sort((a, b) => Number(a.slot.slice(6)) - Number(b.slot.slice(6))),
       prompt: nextPrompt,
-    };
+    }
+  }
+
+  async function recalculateFrames(path: string, margin: number) {
+    try {
+      setAudioCalc(await api.frames(path, defaultFps, margin))
+    } catch (error) {
+      notify(errorMessage(error))
+    }
   }
 
   async function uploadAudio(file: File) {
-    setAudioBusy(true);
+    setAudioBusy(true)
     try {
-      const result = await api.upload(file);
-      const calculated = await api.frames(result.arquivo_local);
-      setAudioPath(result.arquivo_local);
-      setAudioComfyName(result.nome_comfyui);
-      setAudioCalc(calculated);
-      notify("Áudio carregado e duração calculada.");
+      const result = await api.upload(file)
+      const calculated = await api.frames(result.arquivo_local, defaultFps, breathingRoom)
+      setAudioPath(result.arquivo_local)
+      setAudioComfyName(result.nome_comfyui)
+      setAudioCalc(calculated)
+      notify('Áudio carregado e duração calculada.')
     } catch (error) {
-      notify(errorMessage(error));
+      notify(errorMessage(error))
     } finally {
-      setAudioBusy(false);
+      setAudioBusy(false)
     }
   }
 
-  async function generateAudio() {
-    if (!ttsText.trim()) {
-      notify("Escreva a fala em PT-BR antes de gerar o áudio.");
-      return;
+  async function runElevenLabs() {
+    if (elevenMode === 'tts' && !ttsText.trim()) {
+      notify('Escreva a fala em PT-BR antes de gerar o áudio.')
+      return
     }
-    setAudioBusy(true);
+    if (elevenMode === 'sts' && !audioPath) {
+      notify('Envie um áudio-guia primeiro para conversão STS.')
+      return
+    }
+    setAudioBusy(true)
     try {
       const result = await api.eleven({
-        modo: "tts",
+        modo: elevenMode,
         personagem_id: selectedVoiceCharacter || undefined,
-        texto: ttsText,
-      });
-      setAudioPath(result.arquivo_local);
-      setAudioCalc(result.metadados);
-      // O backend sincroniza o áudio TTS com a pasta de entrada do ComfyUI.
-      setAudioComfyName(result.nome_comfyui);
-      notify("Áudio ElevenLabs gerado e duração calculada.");
+        texto: elevenMode === 'tts' ? ttsText : undefined,
+        audio_path: elevenMode === 'sts' ? audioPath : undefined,
+        fps: defaultFps,
+        margem_respiro_s: breathingRoom,
+      })
+      setAudioPath(result.arquivo_local)
+      setAudioCalc(result.metadados)
+      setAudioComfyName(result.nome_comfyui)
+      notify(`Áudio ElevenLabs (${elevenMode.toUpperCase()}) pronto e frames calculados.`)
     } catch (error) {
-      notify(errorMessage(error));
+      notify(errorMessage(error))
     } finally {
-      setAudioBusy(false);
+      setAudioBusy(false)
     }
   }
 
   function toggleRef(ref: ReferenciaEscolhida) {
     const exists = chosenRefs.some(
-      (item) =>
-        item.tipo === ref.tipo &&
-        item.id === ref.id &&
-        item.angulo === ref.angulo &&
-        item.indice_foto === ref.indice_foto,
-    );
+      (item) => item.tipo === ref.tipo && item.id === ref.id && item.angulo === ref.angulo && item.indice_foto === ref.indice_foto,
+    )
     if (exists) {
       setChosenRefs((items) =>
-        items.filter(
-          (item) =>
-            !(
-              item.tipo === ref.tipo &&
-              item.id === ref.id &&
-              item.angulo === ref.angulo &&
-              item.indice_foto === ref.indice_foto
-            ),
-        ),
-      );
-      setAllocatedRefs([]);
-    } else if (
-      chosenRefs.length +
-        (aba === "omni" ? Object.keys(omniUploads).length : 0) >=
-      9
-    )
-      notify("O Modo Omni aceita até nove referências por take.");
-    else {
-      setChosenRefs((items) => [...items, ref]);
-      setAllocatedRefs([]);
+        items.filter((item) => !(item.tipo === ref.tipo && item.id === ref.id && item.angulo === ref.angulo && item.indice_foto === ref.indice_foto)),
+      )
+      setAllocatedRefs([])
+    } else if (chosenRefs.length + (aba === 'omni' ? Object.keys(omniUploads).length : 0) >= 9) {
+      notify('O Modo Omni aceita até nove referências por take.')
+    } else {
+      setChosenRefs((items) => [...items, ref])
+      setAllocatedRefs([])
     }
   }
 
   async function allocate() {
-    if (
-      !chosenRefs.length &&
-      (aba !== "omni" || !Object.keys(omniUploads).length)
-    ) {
-      setAllocatedRefs([]);
-      return;
+    if (!chosenRefs.length && (aba !== 'omni' || !Object.keys(omniUploads).length)) {
+      setAllocatedRefs([])
+      return
     }
     try {
-      const result = await prepareReferences(prompt, aba === "omni");
-      setAllocatedRefs(result.referencias);
-      if (includeAnchors) setPrompt(result.prompt);
-      notify(
-        `${result.referencias.length} referências prontas em @image1–@image${result.referencias.length}.`,
-      );
+      const result = await prepareReferences(prompt, aba === 'omni')
+      setAllocatedRefs(result.referencias)
+      if (includeAnchors) setPrompt(result.prompt)
+      notify(`${result.referencias.length} referência(s) alocadas em @image1–@image${result.referencias.length}.`)
     } catch (error) {
-      notify(errorMessage(error));
+      notify(errorMessage(error))
     }
   }
 
   function bindingsFor(
-    mode: "i2v" | "omni",
+    mode: ModoWorkflow,
     seedValue: number,
     promptValue: string,
     refs: ReferenciaAlocada[],
     audioFrames?: CalculoFrames,
   ) {
-    const current = mode === "i2v" ? workflowI2v : workflowOmni;
-    const [width, height] = resolutionDimensions(resolucao, aspectRatio);
+    const current = workflows[mode]
+    const [width, height] = resolutionDimensions(resolucao, aspectRatio)
     const values: Record<string, unknown> = {
       prompt: promptValue,
       first_frame: firstFrame,
       last_frame: lastFrame || undefined,
       audio: audioComfyName,
-      total_frames:
-        mode === "omni"
-          ? audioFrames?.total_frames
-          : Math.round(24 * duracao) + 1,
+      total_frames: mode === 'omni' ? audioFrames?.total_frames : Math.round(defaultFps * duracao) + 1,
       seed: seedValue,
-      fps: 24,
+      fps: defaultFps,
       width,
       height,
       resolution: resolucao,
       aspect_ratio: aspectRatio,
       movement: movimento,
-    };
+    }
     refs.forEach((ref) => {
-      values[`image${ref.slot.slice("@image".length)}`] =
-        ref.comfy_valor || ref.path;
-    });
-    const mapped: Record<
-      string,
-      { node_id: string; input_name: string; value: unknown }
-    > = {};
+      values[`image${ref.slot.slice('@image'.length)}`] = ref.comfy_valor || ref.path
+    })
+    const mapped: Record<string, { node_id: string; input_name: string; value: unknown }> = {}
     Object.entries(current.bindings).forEach(([key, target]) => {
-      if (values[key] !== undefined && values[key] !== null)
-        mapped[key] = { ...target, value: values[key] };
-    });
-    return mapped;
+      if (values[key] !== undefined && values[key] !== null) {
+        mapped[key] = { ...target, value: values[key] }
+      }
+    })
+    return mapped
   }
 
   async function enqueue(
-    mode: "i2v" | "omni",
+    mode: ModoWorkflow,
     overridePrompt?: string,
     overrideSeed?: number,
     overrideTitle?: string,
+    overrideProvider?: ProvedorVideo,
   ) {
-    const activeWorkflow = mode === "i2v" ? workflowI2v : workflowOmni;
-    if (!Object.keys(activeWorkflow.workflow).length) {
-      setShowWorkflow(true);
-      notify(
-        "Carregue o JSON do workflow ComfyUI em Configurar workflow para este modo.",
-      );
-      return;
+    const effectiveProvider = overrideProvider ?? (mode === 'image' ? 'comfyui_local' : provider)
+    const activeWf = workflows[mode]
+    if (effectiveProvider === 'comfyui_local' && !Object.keys(activeWf.workflow).length) {
+      setShowWorkflow(true)
+      notify('Configure o workflow JSON para este modo.')
+      return
     }
-    let effectivePrompt = overridePrompt ?? prompt;
-    let refs = allocatedRefs;
-    if (
-      chosenRefs.length ||
-      (mode === "omni" && Object.keys(omniUploads).length)
-    ) {
+    let effectivePrompt = overridePrompt ?? (mode === 'image' ? imagePrompt : prompt)
+    let refs = allocatedRefs
+    if (mode === 'omni' && (chosenRefs.length || Object.keys(omniUploads).length)) {
       try {
-        const result = await prepareReferences(
-          effectivePrompt,
-          mode === "omni",
-        );
-        refs = result.referencias;
-        setAllocatedRefs(refs);
+        const result = await prepareReferences(effectivePrompt, true)
+        refs = result.referencias
+        setAllocatedRefs(refs)
         if (includeAnchors && chosenRefs.length) {
-          effectivePrompt = result.prompt;
-          if (!overridePrompt) setPrompt(result.prompt);
+          effectivePrompt = result.prompt
+          if (!overridePrompt) setPrompt(result.prompt)
         }
       } catch (error) {
-        notify(errorMessage(error));
-        return;
+        notify(errorMessage(error))
+        return
       }
     }
-    if (mode === "i2v" && !firstFrame) {
-      notify("Envie um frame inicial antes de gerar I2V.");
-      return;
+    if (mode === 'i2v' && effectiveProvider === 'comfyui_local' && !firstFrame) {
+      notify('Envie um frame inicial antes de gerar I2V.')
+      return
     }
-    if (mode === "omni" && refs.length === 0) {
-      notify(
-        "Selecione pelo menos uma referência do elenco ou das locações para o modo Omni.",
-      );
-      return;
+    if (mode === 'omni' && effectiveProvider === 'comfyui_local') {
+      if (!refs.length) {
+        notify('Selecione ao menos uma referência visual para o Modo Omni.')
+        return
+      }
+      if (!audioPath || !audioCalc) {
+        notify('Envie ou gere um áudio antes de enfileirar no Modo Omni.')
+        return
+      }
     }
-    if (mode === "omni" && (!audioPath || !audioCalc)) {
-      notify("Envie ou gere um áudio para calcular duração e frames do Omni.");
-      return;
-    }
-    const seedValue = overrideSeed ?? seed;
-    const title =
-      overrideTitle ||
-      (mode === "omni" ? "Take Omni · Ref2VA" : "Take I2V · Primeiro Frame");
-    const jobId = crypto.randomUUID();
-    setJobs((current) => [
-      { id: jobId, titulo: title, status: "executando", progresso: 8 },
-      ...current,
-    ]);
+
+    const seedValue = overrideSeed ?? seed
     const payload: Record<string, unknown> = {
       modo: mode,
-      workflow: activeWorkflow.workflow,
-      bindings: bindingsFor(
-        mode,
-        seedValue,
-        effectivePrompt,
-        refs,
-        audioCalc || undefined,
-      ),
+      provider: effectiveProvider,
+      titulo: overrideTitle,
+      workflow: activeWf.workflow,
+      bindings: bindingsFor(mode, seedValue, effectivePrompt, refs, audioCalc || undefined),
       capitulo,
       cena,
       seed: seedValue,
-      prompt_original: prompt,
+      prompt_original: mode === 'image' ? imagePrompt : prompt,
       prompt_usado: effectivePrompt,
-      fps: 24,
+      fps: defaultFps,
+      margem_respiro_s: breathingRoom,
       resolucao,
       aspect_ratio: aspectRatio,
       movimento,
@@ -597,353 +531,902 @@ function App() {
         angulo: ref.angulo,
         path: ref.path,
       })),
-      ...(mode === "omni" ? { audio_path: audioPath } : {}),
-    };
+      ...(mode === 'omni' && audioPath ? { audio_path: audioPath } : {}),
+    }
+
     try {
-      setJobs((current) =>
-        current.map((job) =>
-          job.id === jobId ? { ...job, progresso: 30 } : job,
-        ),
-      );
-      const response = await api.generate(payload);
-      const take = takeFromResponse(response);
-      setJobs((current) =>
-        current.map((job) =>
-          job.id === jobId
-            ? { ...job, status: "concluido", progresso: 100, take }
-            : job,
-        ),
-      );
-      if (take) {
-        setTakes((current) => [take, ...current]);
-        setSelectedTake(take);
-      }
-      setSeed(Math.floor(Math.random() * 2_000_000_000) + 1);
-      notify("Take concluído e salvo na galeria.");
+      const job = await api.enqueueJob(payload)
+      setJobs((current) => [job, ...current.filter((item) => item.id !== job.id)])
+      setSeed(randomSeed())
+      notify('Job enviado para a fila sequencial.')
     } catch (error) {
-      const message = errorMessage(error);
-      setJobs((current) =>
-        current.map((job) =>
-          job.id === jobId
-            ? { ...job, status: "erro", mensagem: message }
-            : job,
-        ),
-      );
-      notify(message);
+      notify(errorMessage(error))
+    }
+  }
+
+  async function cancelJob(jobId: string) {
+    try {
+      await api.cancelJob(jobId)
+      await refreshQueue()
+      notify('Cancelamento solicitado.')
+    } catch (error) {
+      notify(errorMessage(error))
     }
   }
 
   async function optimizePrompt() {
     if (!prompt.trim()) {
-      notify("Escreva um prompt antes de pedir a otimização.");
-      return;
+      notify('Escreva um prompt antes de pedir a otimização.')
+      return
     }
-    setOptimizing(true);
+    setOptimizing(true)
     try {
-      const result = await api.optimize(prompt);
-      setOptimization({
-        prompt_otimizado: result.prompt_otimizado,
-        avisos: result.avisos,
-      });
+      const result = await api.optimize(prompt)
+      setOptimization({ prompt_otimizado: result.prompt_otimizado, avisos: result.avisos })
     } catch (error) {
-      notify(errorMessage(error));
+      notify(errorMessage(error))
     } finally {
-      setOptimizing(false);
+      setOptimizing(false)
     }
   }
 
   async function continueFrom(take: TakeSalvo) {
     try {
-      const result = await api.continueFrame(take.output_video_path);
-      setFirstFrame(result.nome_comfyui || result.nome);
-      const folder = take.output_video_path.replace(/[^/]+$/, "");
-      setFirstFrameFile(mediaUrl(`${folder}${result.nome}`));
-      setSelectedTake(null);
-      setActiveFrame("first");
-      setAba("i2v");
-      notify(
-        "Último frame extraído e enviado. Ele está selecionado como frame inicial.",
-      );
+      const result = await api.continueFrame(take.output_video_path)
+      setFirstFrame(result.nome_comfyui || result.nome)
+      const folder = take.output_video_path.replace(/[^/]+$/, '')
+      revokeBlob(firstFramePreview)
+      setFirstFramePreview(mediaUrl(`${folder}${result.nome}`))
+      setSelectedTake(null)
+      setActiveFrame('first')
+      setAba('i2v')
+      notify('Último frame extraído e definido como frame inicial.')
     } catch (error) {
-      notify(errorMessage(error));
+      notify(errorMessage(error))
+    }
+  }
+
+  async function useGeneratedImageAsFirstFrame(image: ImagemGerada) {
+    try {
+      const resp = await fetch(mediaUrl(image.relative_path))
+      const blob = await resp.blob()
+      const file = new File([blob], image.relative_path.split('/').pop() || 'frame.png', { type: blob.type || 'image/png' })
+      await uploadFrame(file, false)
+      setSelectedTake(null)
+      setActiveFrame('first')
+      setAba('i2v')
+    } catch (error) {
+      notify(errorMessage(error))
+    }
+  }
+
+  async function sendGeneratedImageToOmni(image: ImagemGerada) {
+    try {
+      const resp = await fetch(mediaUrl(image.relative_path))
+      const blob = await resp.blob()
+      const file = new File([blob], image.relative_path.split('/').pop() || 'frame.png', { type: blob.type || 'image/png' })
+      await uploadOmniReference(file)
+      setAba('omni')
+    } catch (error) {
+      notify(errorMessage(error))
     }
   }
 
   async function planScene() {
     if (!sceneDescription.trim()) {
-      notify("Descreva a cena em PT-BR primeiro.");
-      return;
+      notify('Descreva a cena em PT-BR primeiro.')
+      return
     }
-    setSceneBusy(true);
+    setSceneBusy(true)
     try {
       const entities = [...cast, ...locations].map((item) => ({
         id: item.id,
         nome: item.nome,
-        tipo: "entidade",
         prompt_ancora_en: item.prompt_ancora_en,
-      }));
-      const result = await api.breakScene(
-        sceneDescription,
-        entities,
-        resolucao,
-        aspectRatio,
-      );
-      setSceneTakes(result.takes);
-      notify(
-        `${result.takes.length} takes sugeridos. Revise os cartões antes de enviar à fila.`,
-      );
+      }))
+      const result = await api.breakScene(sceneDescription, entities, resolucao, aspectRatio)
+      setSceneTakes(result.takes)
+      notify(`${result.takes.length} takes sugeridos. Revise antes de enviar à fila.`)
     } catch (error) {
-      notify(errorMessage(error));
+      notify(errorMessage(error))
     } finally {
-      setSceneBusy(false);
+      setSceneBusy(false)
     }
   }
 
   async function sendSceneBatch() {
-    if (!sceneTakes.length) return;
     for (const take of [...sceneTakes].sort((a, b) => a.ordem - b.ordem)) {
-      const mode = take.tipo_workflow === "Omni_Ref2VA_Audio" ? "omni" : "i2v";
-      await enqueue(
-        mode,
-        take.prompt_visual,
-        seed + take.ordem,
-        `Cena · Take ${String(take.ordem).padStart(2, "0")} · ${take.titulo}`,
-      );
+      const mode: ModoWorkflow =
+        take.tipo_workflow === 'Omni_Ref2VA_Audio' ? 'omni' : take.tipo_workflow === 'Text2Video' ? 't2v' : 'i2v'
+      await enqueue(mode, take.prompt_visual, seed + take.ordem, `Cena · Take ${String(take.ordem).padStart(2, '0')} · ${take.titulo}`)
+    }
+  }
+
+  async function concatCurrentScene() {
+    setConcatBusy(true)
+    try {
+      const res = await api.concatScene(capitulo, cena, resolucao, aspectRatio, defaultFps)
+      notify(`Cena concatenada via ffmpeg (${res.takes_unidos} takes).`)
+    } catch (error) {
+      notify(errorMessage(error))
+    } finally {
+      setConcatBusy(false)
+    }
+  }
+
+  async function freeVramNow() {
+    setFreeingVram(true)
+    try {
+      const res = await api.freeVram()
+      notify(res.mensagem)
+    } catch (error) {
+      notify(errorMessage(error))
+    } finally {
+      setFreeingVram(false)
     }
   }
 
   async function saveEntity() {
     if (!entityName.trim() || !anchor.trim()) {
-      notify("Preencha o nome e o prompt-âncora.");
-      return;
+      notify('Preencha o nome e o prompt-âncora.')
+      return
     }
-    setSavingEntity(true);
+    setSavingEntity(true)
     try {
-      if (entityKind === "character") {
-        if (editing)
-          await api.updateCharacter(editing.id, entityName, anchor, voiceId);
-        else await api.createCharacter(entityName, anchor, voiceId);
-      } else if (editing)
-        await api.updateLocation(editing.id, entityName, anchor);
-      else await api.createLocation(entityName, anchor);
-      setEditing(null);
-      setEntityName("");
-      setAnchor("");
-      setVoiceId("");
-      await refreshLibrary();
-      notify(
-        entityKind === "character" ? "Personagem salvo." : "Locação salva.",
-      );
+      if (entityKind === 'character') {
+        if (editing) await api.updateCharacter(editing.id, entityName, anchor, voiceId)
+        else await api.createCharacter(entityName, anchor, voiceId)
+      } else if (editing) {
+        await api.updateLocation(editing.id, entityName, anchor)
+      } else {
+        await api.createLocation(entityName, anchor)
+      }
+      setEditing(null)
+      setEntityName('')
+      setAnchor('')
+      setVoiceId('')
+      await refreshLibrary()
+      notify(entityKind === 'character' ? 'Personagem salvo.' : 'Locação salva.')
     } catch (error) {
-      notify(errorMessage(error));
+      notify(errorMessage(error))
     } finally {
-      setSavingEntity(false);
-    }
-  }
-
-  function editEntity(item: Entidade, kind: "character" | "location") {
-    setEntityKind(kind);
-    setEditing(item);
-    setEntityName(item.nome);
-    setAnchor(item.prompt_ancora_en);
-    setVoiceId(item.elevenlabs_voice_id || "");
-  }
-
-  async function uploadCharacterAngle(
-    characterId: string,
-    angle: Angulo,
-    file?: File,
-  ) {
-    if (!file) return;
-    try {
-      await api.uploadCharacterPhoto(characterId, angle, file);
-      await refreshLibrary();
-      notify(`Foto ${angleLabels[angle].toLowerCase()} atualizada.`);
-    } catch (error) {
-      notify(errorMessage(error));
-    }
-  }
-
-  async function uploadPlacePhoto(placeId: string, file?: File) {
-    if (!file) return;
-    try {
-      await api.uploadLocationPhoto(placeId, file);
-      await refreshLibrary();
-      notify("Foto de locação adicionada.");
-    } catch (error) {
-      notify(errorMessage(error));
-    }
-  }
-
-  async function loadConfig() {
-    try {
-      setConfig(await api.config());
-    } catch (error) {
-      notify(errorMessage(error));
+      setSavingEntity(false)
     }
   }
 
   async function saveSettings() {
-    setSavingConfig(true);
+    setSavingConfig(true)
     try {
-      const result = await api.saveConfig(
-        geminiKey.trim() || undefined,
-        elevenKey.trim() || undefined,
-      );
-      setConfig(result as typeof config);
-      setGeminiKey("");
-      setElevenKey("");
-      notify("Configurações seguras atualizadas.");
+      const result = await api.saveConfig({
+        gemini_api_key: geminiKey.trim() || undefined,
+        elevenlabs_api_key: elevenKey.trim() || undefined,
+        wan3_api_key: wan3Key.trim() || undefined,
+        kling_api_key: klingKey.trim() || undefined,
+        default_fps: defaultFps,
+        default_breathing_room_s: breathingRoom,
+      })
+      setConfig(result)
+      setGeminiKey('')
+      setElevenKey('')
+      setWan3Key('')
+      setKlingKey('')
+      notify('Configurações e chaves salvas com segurança.')
     } catch (error) {
-      notify(errorMessage(error));
+      notify(errorMessage(error))
     } finally {
-      setSavingConfig(false);
+      setSavingConfig(false)
     }
   }
 
-  useEffect(() => {
-    if (aba === "configuracoes" && !config) void loadConfig();
-  }, [aba]);
-
-  const pendingCount = jobs.filter((job) => job.status === 'pendente' || job.status === 'executando').length
-  const activeTake = jobs.find((job) => job.status === 'executando')
-  const modeWorkflow = aba === 'omni' ? workflowOmni : workflowI2v
-  const moodRef = chosenRefs[0]
-  const moodboardImage = moodRef ? referencePreview(moodRef, cast, locations) : ''
-  const stageImage = aba === 'omni'
-    ? Object.values(omniUploads)[0]?.previewUrl || moodboardImage
-    : activeFrame === 'last' ? lastFrameFile : firstFrameFile
-
   function insertSilentTag() {
-    const tag = '[SILENT FOOTAGE, NO DIALOGUE]'
-    setPrompt((value) => value.includes(tag) ? value : `${tag}${value.trim() ? `\n\n${value}` : ''}`)
-    notify('Trava de silêncio adicionada ao prompt.')
+    setPrompt((value) => (value.includes(SILENT_TAG) ? value : `${SILENT_TAG}${value.trim() ? `\n\n${value}` : ''}`))
+    notify('Trava de silêncio completa inserida no prompt.')
   }
 
   function clearScene() {
+    revokeBlob(firstFramePreview)
+    revokeBlob(lastFramePreview)
+    Object.values(omniUploads).forEach((item) => item.isBlob && revokeBlob(item.previewUrl))
     setPrompt('')
-    setFirstFrame(''); setLastFrame(''); setFirstFrameFile(''); setLastFrameFile('')
-    setChosenRefs([]); setAllocatedRefs([]); setOmniUploads({}); setAudioPath(''); setAudioComfyName(''); setAudioCalc(null)
+    setFirstFrame('')
+    setLastFrame('')
+    setFirstFramePreview('')
+    setLastFramePreview('')
+    setChosenRefs([])
+    setAllocatedRefs([])
+    setOmniUploads({})
+    setAudioPath('')
+    setAudioComfyName('')
+    setAudioCalc(null)
     setSelectedTake(null)
     notify('Cena limpa. Elenco, locações e takes salvos foram preservados.')
   }
 
   function regenerate(take: TakeSalvo, sameSeed: boolean) {
-    const nextSeed = sameSeed && take.seed ? take.seed : Math.floor(Math.random() * 2_000_000_000) + 1
+    const nextSeed = sameSeed && take.seed ? take.seed : randomSeed()
     const previousPrompt = take.prompt_usado || take.prompt_original || prompt
-    const mode = take.workflow === 'omni' ? 'omni' : 'i2v'
-    setAba(mode); setSeed(nextSeed); setPrompt(previousPrompt); setSelectedTake(take)
+    const mode: ModoWorkflow = take.workflow === 'omni' ? 'omni' : take.workflow === 't2v' ? 't2v' : 'i2v'
+    setAba(mode === 'omni' ? 'omni' : 'i2v')
+    setSeed(nextSeed)
+    setPrompt(previousPrompt)
+    setSelectedTake(take)
     void enqueue(mode, previousPrompt, nextSeed, `Regeração · Take ${String(take.take).padStart(2, '0')}`)
   }
 
+  const moodRef = chosenRefs[0]
+  const moodboardImage = moodRef ? referencePreview(moodRef, cast, locations) : ''
+  const stageImage =
+    aba === 'omni'
+      ? Object.values(omniUploads)[0]?.previewUrl || moodboardImage
+      : activeFrame === 'last'
+        ? lastFramePreview
+        : firstFramePreview
+
   return (
-    <div className="vidra-shell min-h-screen bg-ink text-paper">
+    <div className="vidra-shell">
       <div className="ambient-glow ambient-one" />
       <div className="ambient-glow ambient-two" />
-      <TopBar aba={aba} onNavigate={setAba} capitulo={capitulo} cena={cena} onCapituloChange={setCapitulo} onCenaChange={setCena} online={online} wsOnline={wsOnline} />
 
-      {(aba === 'i2v' || aba === 'omni') && <main className="shot-layout">
-        <LeftToolbar aspectRatio={aspectRatio} onSilent={insertSilentTag} onToggleRatio={() => setAspectRatio((value) => value === '16:9' ? '9:16' : '16:9')} onWorkflow={() => setShowWorkflow(true)} onClear={clearScene} />
+      <TopBar
+        aba={aba}
+        onNavigate={setAba}
+        capitulo={capitulo}
+        cena={cena}
+        onCapituloChange={setCapitulo}
+        onCenaChange={setCena}
+        online={online}
+        wsOnline={wsOnline}
+        vram={vram}
+      />
 
-        <StagePreview>
-          <div className="stage-heading">
-            <div><p className="eyebrow">PLANO DE CENA · CAPÍTULO {String(capitulo).padStart(2, '0')}</p><h1>{aba === 'omni' ? 'Referências em movimento' : 'Plano de Cena'}</h1></div>
-            <span className={`stage-status ${online ? 'ready' : ''}`}><i />{online ? 'Pronto para criar' : 'ComfyUI desconectado'}</span>
-          </div>
-          <div className={`preview-stage ${aspectRatio === '9:16' ? 'portrait-stage' : ''}`}>
-            <DropSurface className="stage-drop" inputId="stage-frame-picker" accept="image/png,image/jpeg,image/webp" browse={false}
-              onFile={(file) => aba === 'omni' ? void uploadOmniReference(file) : void uploadFrame(file, activeFrame === 'last')}
-              onReference={toggleRef}>
-              {selectedTake ? <video className="stage-video" key={selectedTake.id} src={mediaUrl(selectedTake.output_video_path)} controls playsInline muted={muted} />
-                : stageImage ? <img className="stage-image" src={stageImage} alt={aba === 'omni' ? 'Referência visual ativa' : activeFrame === 'last' ? 'Frame final ativo' : 'Frame inicial ativo'} />
-                  : <div className="stage-empty"><div className="empty-aperture"><Aperture size={39} strokeWidth={1.2} /></div><b>{aba === 'omni' ? 'Monte o moodboard da cena' : 'Adicione o primeiro frame'}</b><span>{aba === 'omni' ? 'Arraste uma referência visual para cá ou escolha no moodboard.' : 'Arraste uma imagem para o palco ou solte nos cartões de frame abaixo.'}</span><button onClick={() => document.getElementById('stage-frame-picker')?.click()}><ImagePlus size={15} /> Escolher imagem</button></div>}
-              {selectedTake && <div className="stage-video-label"><Film size={14} />Cap. {String(selectedTake.capitulo).padStart(2, '0')} · Cena {String(selectedTake.cena).padStart(2, '0')} · Take {String(selectedTake.take).padStart(2, '0')}</div>}
-              {!selectedTake && stageImage && <div className="stage-overlay-label"><span>{aba === 'omni' ? 'REFERÊNCIA ATIVA' : activeFrame === 'last' ? 'FRAME FINAL' : 'FRAME INICIAL'}</span><b>{aba === 'omni' ? 'Ref2VA' : 'I2V · 24 FPS'}</b></div>}
-            </DropSurface>
-            <div className="stage-corner stage-corner-left"><span className="corner-dot" />PRÉ-VISUALIZAÇÃO</div>
-            <div className="stage-corner stage-corner-right"><span>{resolucao}</span><span>{aspectRatio}</span></div>
-          </div>
+      {(aba === 'i2v' || aba === 'omni') && (
+        <main className="shot-layout">
+          <LeftToolbar
+            aspectRatio={aspectRatio}
+            onSilent={insertSilentTag}
+            onToggleRatio={() => setAspectRatio((value) => (value === '16:9' ? '9:16' : '16:9'))}
+            onWorkflow={() => setShowWorkflow(true)}
+            onClear={clearScene}
+          />
 
-          {aba === 'i2v' ? <div className="frame-tray">
-            <FrameUpload label="Frame inicial" description="Obrigatório · abre o take" current={firstFrameFile} onChange={(file) => file && void uploadFrame(file)} active={activeFrame === 'first'} onActivate={() => { setActiveFrame('first'); setSelectedTake(null) }} />
-            <FrameUpload label="Frame final" description="Opcional · guia o encerramento" current={lastFrameFile} onChange={(file) => file && void uploadFrame(file, true)} active={activeFrame === 'last'} onActivate={() => { setActiveFrame('last'); setSelectedTake(null) }} />
-            <div className="frame-tray-note"><span className="sparkle-mini"><Sparkles size={14} /></span><div><b>Continuidade visual</b><span>Use o último frame de um take como abertura do próximo.</span></div></div>
-          </div> : <div className="omni-slots-panel">
-            <div className="omni-slots-title"><div><span className="eyebrow">MAPA DE REFERÊNCIAS</span><b>Slots Omni <span>{Object.keys(omniUploads).length + chosenRefs.length}/9</span></b></div><span>Solte PNG · JPG · WebP em um slot</span></div>
-            <div className="omni-slot-grid">{Array.from({ length: 9 }, (_, index) => {
-              const slot = index + 1
-              const upload = omniUploads[slot]
-              return <DropSurface key={slot} className={`omni-slot ${upload ? 'slot-filled' : ''}`} accept="image/png,image/jpeg,image/webp" onFile={(file) => void uploadOmniReference(file, slot)}>
-                {upload ? <><img src={upload.previewUrl} alt={upload.nome} /><span className="slot-label">@image{slot}</span><button className="slot-remove" title={`Remover @image${slot}`} onClick={(event) => { event.stopPropagation(); setOmniUploads((current) => { const next = { ...current }; delete next[slot]; return next }) }}><X size={12} /></button></>
-                  : <><Plus size={15} /><span>@image{slot}</span></>}
-              </DropSurface>
-            })}</div>
-          </div>}
-
-          {aba === 'omni' && <div className="audio-summary-strip"><div className="wave-icon"><AudioLines size={16} /></div><div><b>{audioCalc ? 'Áudio pronto para sincronizar' : 'Áudio ainda não adicionado'}</b><span>{audioCalc ? `${formatSeconds(audioCalc.duracao_audio_s)} · ${audioCalc.total_frames} frames estimados` : 'Envie ou gere uma fala no painel Diretor IA.'}</span></div><span className="audio-strip-state">{audioCalc ? 'WAV / MP3' : 'AGUARDANDO'}</span></div>}
-        </StagePreview>
-
-        <RightAssistantPanel>
-          <section className="assistant-card glass-card">
-            <div className="assistant-head"><div className="assistant-orb"><Sparkles size={17} /></div><div><span className="eyebrow">ASSISTENTE DE CENA</span><h2>Diretor IA</h2></div><span className="gemini-tag">GEMINI</span></div>
-            <label className="glass-field prompt-field" htmlFor="prompt"><span><Sparkles size={14} /> Prompt visual <small>Direção em inglês · falas PT-BR</small></span><textarea id="prompt" value={prompt} onChange={(event) => setPrompt(event.target.value)} placeholder="Descreva a ação, a câmera e o clima. Ex.: A slow dolly-in follows Alana through the rain-soaked station. She turns and whispers: &quot;Eu sabia que você voltaria.&quot;" rows={6} /></label>
-            <div className="prompt-meter"><span>{prompt.trim() ? prompt.trim().split(/\s+/).length : 0} palavras · tags e timecodes preservados</span>{promptBeforeOptimization !== null && <button onClick={() => { setPrompt(promptBeforeOptimization); setPromptBeforeOptimization(null) }}>Restaurar original</button>}</div>
-            <button className="optimize-action" onClick={() => void optimizePrompt()} disabled={optimizing}>{optimizing ? <LoaderCircle className="spin" size={16} /> : <Sparkles size={16} />}Otimizar Prompt com Diretor IA<ChevronRight size={15} /></button>
-            <div className="quick-pills"><button onClick={() => setAspectRatio('16:9')}>16:9</button><button onClick={() => setResolucao('720p')}>720p</button><button onClick={() => setDuracao(5)}>5s</button><button onClick={() => setMovimento('baixo')}>Movimento baixo</button></div>
-
-            {aba === 'omni' && <div className="assistant-audio">
-              <div className="assistant-section-title"><div><span className="eyebrow">FAIXA DE ÁUDIO</span><b>Voz e lip-sync</b></div>{audioCalc && <span className="duration-chip"><AudioLines size={13} />{formatSeconds(audioCalc.duracao_audio_s)}</span>}</div>
-              <DropSurface className="audio-drop" accept=".wav,.mp3,audio/wav,audio/mpeg" onFile={(file) => void uploadAudio(file)}><div className="audio-drop-icon"><Upload size={16} /></div><div><b>{audioPath ? 'Áudio carregado' : 'Solte WAV ou MP3 aqui'}</b><span>{audioPath ? `${formatSeconds(audioCalc?.duracao_audio_s || 0)} · duração calculada` : 'ou clique para procurar no computador'}</span></div><ChevronRight size={15} /></DropSurface>
-              <div className="tts-row"><select value={selectedVoiceCharacter} onChange={(event) => setSelectedVoiceCharacter(event.target.value)} aria-label="Voz do personagem"><option value="">Voz do elenco</option>{cast.filter((item) => item.elevenlabs_voice_id).map((item) => <option key={item.id} value={item.id}>{item.nome}</option>)}</select><input value={ttsText} onChange={(event) => setTtsText(event.target.value)} placeholder="Fala em PT-BR…" /><button title="Gerar voz ElevenLabs" onClick={() => void generateAudio()} disabled={audioBusy}>{audioBusy ? <LoaderCircle className="spin" size={15} /> : <Mic2 size={15} />}</button></div>
-              {audioCalc && <div className="audio-metrics"><span><small>Respiro</small><b>+{audioCalc.margem_respiro_s.toFixed(1)}s</b></span><span><small>Duração total</small><b>{formatSeconds(audioCalc.segundos_totais)}</b></span><span><small>Frames</small><b>{audioCalc.total_frames}</b></span></div>}
-            </div>}
-
-            <div className="generation-controls">
-              {aba === 'i2v' && <FieldSelect label="Duração" value={String(duracao)} onChange={(value) => setDuracao(Number(value))} options={['3', '5', '10', '15'].map((value) => [value, `${value} segundos`])} />}
-              <FieldSelect label="Resolução" value={resolucao} onChange={setResolucao} options={['480p', '720p', '1080p'].map((value) => [value, value])} />
-              <FieldSelect label="Movimento" value={movimento} onChange={setMovimento} options={['fixo/guan', 'baixo', 'medio', 'alto'].map((value) => [value, value === 'medio' ? 'Médio' : value === 'fixo/guan' ? 'Fixo / Guan' : value[0].toUpperCase() + value.slice(1)])} />
+          <section className="stage-column">
+            <div className="stage-heading">
+              <div>
+                <p className="eyebrow">PLANO DE CENA · CAPÍTULO {String(capitulo).padStart(2, '0')}</p>
+                <h1>{aba === 'omni' ? 'Referências em movimento (Ref2VA)' : 'Plano de Cena (I2V)'}</h1>
+              </div>
+              <span className={`stage-status ${online ? 'ready' : ''}`}>
+                <i />
+                {online ? 'Pronto para criar' : 'ComfyUI desconectado'}
+              </span>
             </div>
-            <button className="generate-cta" onClick={() => void enqueue(aba === 'omni' ? 'omni' : 'i2v')} disabled={!online || (aba === 'omni' && (!audioPath || !chosenRefs.length && !Object.keys(omniUploads).length))}>
-              <span>{pendingCount ? <LoaderCircle className="spin" size={17} /> : <Sparkles size={17} />}</span><b>Gerar Take</b><small>{pendingCount ? `${pendingCount} na fila` : 'Enviar para o ComfyUI'}</small><ChevronRight size={17} />
-            </button>
-            <div className="seed-workflow"><span>Seed <b>{seed}</b></span><button onClick={() => setSeed(Math.floor(Math.random() * 2_000_000_000) + 1)} title="Nova seed"><RefreshCw size={13} /></button><button onClick={() => setShowWorkflow(true)}><Settings2 size={13} /> Workflow</button></div>
+
+            <div className={`preview-stage ${aspectRatio === '9:16' ? 'portrait-stage' : ''}`}>
+              <DropSurface
+                className="stage-drop"
+                inputId="stage-frame-picker"
+                accept="image/png,image/jpeg,image/webp"
+                browse={false}
+                onFile={(file) => (aba === 'omni' ? void uploadOmniReference(file) : void uploadFrame(file, activeFrame === 'last'))}
+                onReference={toggleRef}
+              >
+                {selectedTake ? (
+                  <video className="stage-video" key={selectedTake.id} src={mediaUrl(selectedTake.output_video_path)} controls playsInline muted={muted} />
+                ) : stageImage ? (
+                  <img
+                    className="stage-image"
+                    src={stageImage}
+                    alt={aba === 'omni' ? 'Referência visual ativa' : activeFrame === 'last' ? 'Frame final ativo' : 'Frame inicial ativo'}
+                  />
+                ) : (
+                  <div className="stage-empty">
+                    <div className="empty-aperture">
+                      <Aperture size={38} strokeWidth={1.2} />
+                    </div>
+                    <b>{aba === 'omni' ? 'Monte o moodboard da cena' : 'Adicione o primeiro frame'}</b>
+                    <span>
+                      {aba === 'omni'
+                        ? 'Arraste uma referência visual para cá ou selecione elenco e locações.'
+                        : 'Arraste uma imagem para o palco ou solte nos cartões abaixo.'}
+                    </span>
+                    <button onClick={() => document.getElementById('stage-frame-picker')?.click()}>
+                      <ImagePlus size={15} /> Escolher imagem
+                    </button>
+                  </div>
+                )}
+                {selectedTake && (
+                  <div className="stage-video-label">
+                    <Film size={14} />
+                    Cap. {String(selectedTake.capitulo).padStart(2, '0')} · Cena {String(selectedTake.cena).padStart(2, '0')} · Take{' '}
+                    {String(selectedTake.take).padStart(2, '0')}
+                  </div>
+                )}
+                {!selectedTake && stageImage && (
+                  <div className="stage-overlay-label">
+                    <span>{aba === 'omni' ? 'REFERÊNCIA ATIVA' : activeFrame === 'last' ? 'FRAME FINAL' : 'FRAME INICIAL'}</span>
+                    <b>{aba === 'omni' ? 'Ref2VA' : `I2V · ${defaultFps} FPS`}</b>
+                  </div>
+                )}
+              </DropSurface>
+              <div className="stage-corner stage-corner-left">
+                <span className="corner-dot" />
+                PRÉ-VISUALIZAÇÃO
+              </div>
+              <div className="stage-corner stage-corner-right">
+                <span>{resolucao}</span>
+                <span>{aspectRatio}</span>
+              </div>
+            </div>
+
+            {aba === 'i2v' ? (
+              <div className="frame-tray">
+                <FrameUpload
+                  label="Frame inicial"
+                  description="Obrigatório · abre o take"
+                  current={firstFramePreview}
+                  onChange={(file) => file && void uploadFrame(file)}
+                  active={activeFrame === 'first'}
+                  onActivate={() => {
+                    setActiveFrame('first')
+                    setSelectedTake(null)
+                  }}
+                />
+                <FrameUpload
+                  label="Frame final"
+                  description="Opcional · guia o encerramento"
+                  current={lastFramePreview}
+                  onChange={(file) => file && void uploadFrame(file, true)}
+                  active={activeFrame === 'last'}
+                  onActivate={() => {
+                    setActiveFrame('last')
+                    setSelectedTake(null)
+                  }}
+                />
+                <div className="frame-tray-note">
+                  <span className="sparkle-mini">
+                    <Sparkles size={15} />
+                  </span>
+                  <div>
+                    <b>Continuidade visual</b>
+                    <span>Extraia o último frame de qualquer take para abrir o próximo.</span>
+                  </div>
+                </div>
+              </div>
+            ) : (
+              <div className="omni-slots-panel">
+                <div className="omni-slots-title">
+                  <div>
+                    <span className="eyebrow">MAPA DE REFERÊNCIAS</span>
+                    <b>
+                      Slots Omni <span>{Object.keys(omniUploads).length + chosenRefs.length}/9</span>
+                    </b>
+                  </div>
+                  <span>Solte PNG · JPG · WebP em um slot</span>
+                </div>
+                <div className="omni-slot-grid">
+                  {Array.from({ length: 9 }, (_, index) => {
+                    const slot = index + 1
+                    const upload = omniUploads[slot]
+                    return (
+                      <DropSurface
+                        key={slot}
+                        className={`omni-slot ${upload ? 'slot-filled' : ''}`}
+                        accept="image/png,image/jpeg,image/webp"
+                        onFile={(file) => void uploadOmniReference(file, slot)}
+                      >
+                        {upload ? (
+                          <>
+                            <img src={upload.previewUrl} alt={upload.nome} />
+                            <span className="slot-label">@image{slot}</span>
+                            <button
+                              className="slot-remove"
+                              title={`Remover @image${slot}`}
+                              onClick={(event) => {
+                                event.stopPropagation()
+                                setOmniUploads((current) => {
+                                  const next = { ...current }
+                                  if (next[slot]?.isBlob) revokeBlob(next[slot].previewUrl)
+                                  delete next[slot]
+                                  return next
+                                })
+                              }}
+                            >
+                              <X size={12} />
+                            </button>
+                          </>
+                        ) : (
+                          <>
+                            <Plus size={15} />
+                            <span>@image{slot}</span>
+                          </>
+                        )}
+                      </DropSurface>
+                    )
+                  })}
+                </div>
+              </div>
+            )}
+
+            {aba === 'omni' && (
+              <div className="audio-summary-strip">
+                <div className="wave-icon">
+                  <AudioLines size={16} />
+                </div>
+                <div>
+                  <b>{audioCalc ? 'Áudio pronto para sincronizar' : 'Áudio ainda não adicionado'}</b>
+                  <span>
+                    {audioCalc
+                      ? `${formatSeconds(audioCalc.duracao_audio_s)} + ${audioCalc.margem_respiro_s.toFixed(1)}s respiro · ${audioCalc.total_frames} frames`
+                      : 'Envie ou gere uma fala no painel Diretor IA.'}
+                  </span>
+                </div>
+                <span className="audio-strip-state">{audioCalc ? 'WAV / MP3' : 'AGUARDANDO'}</span>
+              </div>
+            )}
           </section>
 
-          <section className="moodboard-card glass-card">
-            <div className="assistant-section-title"><div><span className="eyebrow">MOODBOARD / PERSONA</span><b>Elenco & Locações</b></div><button className="moodboard-add" title="Abrir biblioteca" onClick={() => setAba('biblioteca')}><Plus size={17} /></button></div>
-            <p className="moodboard-help">Clique para vincular ou arraste um card ao palco. As âncoras mantêm a continuidade visual.</p>
-            <ReferencePicker cast={cast} locations={locations} selected={chosenRefs} onToggle={toggleRef} onAllocate={() => void allocate()} allocated={allocatedRefs} includeAnchors={includeAnchors} onAnchors={setIncludeAnchors} />
-            <div className="moodboard-footer"><span>{chosenRefs.length + (aba === 'omni' ? Object.keys(omniUploads).length : 0)} referências selecionadas</span><span>máx. 9 · @image1–@image9</span></div>
-          </section>
-        </RightAssistantPanel>
-      </main>}
+          <aside className="assistant-column">
+            <section className="assistant-card glass-card">
+              <div className="assistant-head">
+                <div className="assistant-orb">
+                  <Sparkles size={17} />
+                </div>
+                <div>
+                  <span className="eyebrow">ASSISTENTE DE CENA</span>
+                  <h2>Diretor IA</h2>
+                </div>
+                <span className="gemini-tag">GEMINI</span>
+              </div>
 
-      {aba === 'diretor' && <main className="secondary-workspace"><div className="workspace-heading glass-heading"><div><p className="eyebrow">ROTEIRO · GEMINI</p><h1>Diretor de Cena</h1></div><span className="gemini-tag">gemini-helium</span></div><section className="director-layout"><div className="panel-surface director-compose"><div className="panel-title-row"><div><span className="eyebrow">DECUPAGEM ASSISTIDA</span><h2>Quebre a cena em takes</h2></div><Sparkles className="director-spark" size={20} /></div><p className="lede">Descreva a intenção dramática. Revise e edite cada plano antes de enviar à fila.</p><textarea className="scene-textarea" value={sceneDescription} onChange={(event) => setSceneDescription(event.target.value)} placeholder="Uma estação vazia ao amanhecer. Alana espera por Samir. Quando ele chega, percebe que está ferido…" rows={8} /><div className="scene-options"><div className="scene-chip"><span>Elenco e locações</span><b>{cast.length} personagens · {locations.length} cenários</b></div><div className="scene-chip"><span>Formato alvo</span><b>{resolucao} · {aspectRatio}</b></div></div><button className="button button-primary" onClick={() => void planScene()} disabled={sceneBusy}>{sceneBusy ? <LoaderCircle className="spin" size={16} /> : <BookOpen size={16} />} Planejar takes com Diretor IA</button><div className="approval-note"><ShieldCheck size={16} /><span>A sugestão não entra na fila automaticamente. Edite e aprove os cartões antes da geração.</span></div></div><div className="scene-results"><div className="section-heading"><div><span className="eyebrow">PRÉ-VISUALIZAÇÃO</span><h3>Decupagem da cena</h3></div>{sceneTakes.length > 0 && <button className="button button-secondary" onClick={() => void sendSceneBatch()}><Send size={14} /> Enviar lote para a fila</button>}</div>{sceneTakes.length ? <div className="take-cards">{sceneTakes.map((take, index) => <SceneCard key={`${take.ordem}-${index}`} take={take} onChange={(updated) => setSceneTakes((items) => items.map((item, i) => i === index ? updated : item))} onEnqueue={() => void enqueue(take.tipo_workflow === 'Omni_Ref2VA_Audio' ? 'omni' : 'i2v', take.prompt_visual, seed + take.ordem, `Take ${take.ordem} · ${take.titulo}`)} />)}</div> : <div className="empty-state"><div className="empty-icon"><Film size={21} /></div><b>A cena ainda está vazia</b><span>Os takes revisáveis aparecem aqui, um a um.</span></div>}</div></section></main>}
+              <label className="glass-field" htmlFor="prompt">
+                <span>
+                  <Sparkles size={14} /> Prompt visual <small>EN visual · falas PT-BR</small>
+                </span>
+                <textarea
+                  id="prompt"
+                  value={prompt}
+                  onChange={(event) => setPrompt(event.target.value)}
+                  placeholder='Ex.: A slow dolly-in follows @image1 through the rain-soaked station. She turns and whispers: "Eu sabia que você voltaria."'
+                  rows={6}
+                />
+              </label>
 
-      {aba === 'biblioteca' && <CastLibraryView count={cast.length + locations.length} cast={cast} locations={locations} kind={entityKind} setKind={setEntityKind} editing={editing} name={entityName} setName={setEntityName} anchor={anchor} setAnchor={setAnchor} voiceId={voiceId} setVoiceId={setVoiceId} saving={savingEntity} onSave={() => void saveEntity()} onEdit={editEntity} onCancel={() => { setEditing(null); setEntityName(''); setAnchor(''); setVoiceId('') }} onDelete={async (item, kind) => { try { if (kind === 'character') await api.deleteCharacter(item.id); else await api.deleteLocation(item.id); await refreshLibrary(); notify('Registro removido da biblioteca.') } catch (error) { notify(errorMessage(error)) } }} onUploadAngle={uploadCharacterAngle} onUploadPlace={uploadPlacePhoto} />}
+              <div className="prompt-meter">
+                <span>{prompt.trim() ? prompt.trim().split(/\s+/).length : 0} palavras · tags protegidas</span>
+                {promptBeforeOptimization !== null && (
+                  <button
+                    onClick={() => {
+                      setPrompt(promptBeforeOptimization)
+                      setPromptBeforeOptimization(null)
+                    }}
+                  >
+                    Restaurar original
+                  </button>
+                )}
+              </div>
 
-      {aba === 'configuracoes' && <SettingsView config={config} geminiKey={geminiKey} elevenKey={elevenKey} onGeminiKeyChange={setGeminiKey} onElevenKeyChange={setElevenKey} online={online} wsOnline={wsOnline} pendingCount={pendingCount} saving={savingConfig} onSave={() => void saveSettings()} />}
+              <button className="optimize-action" onClick={() => void optimizePrompt()} disabled={optimizing}>
+                {optimizing ? <LoaderCircle className="spin" size={16} /> : <Sparkles size={16} />}
+                Otimizar Prompt com Diretor IA
+                <ChevronRight size={15} />
+              </button>
 
-      <TimelineBar>
-        <div className="timeline-topline"><div className="timeline-title"><div className="timeline-icon"><Activity size={16} /></div><div><b>Timeline & Galeria</b><span>{pendingCount ? `${pendingCount} job(s) na fila` : `${takes.length} takes salvos`}</span></div></div><div className={`timeline-live ${wsOnline ? 'connected' : ''}`}><i />{wsOnline ? 'FILA AO VIVO' : 'WS RECONCONECTANDO'}</div></div>
-        {activeTake && <div className="timeline-progress"><div><LoaderCircle className="spin" size={14} /><b>{activeTake.titulo}</b><span>{activeTake.progresso || 8}%</span></div><div className="timeline-progress-track"><i style={{ width: `${activeTake.progresso || 8}%` }} /></div></div>}
-        <div className="timeline-track">
-          <div className="timeline-ruler">{['0s', '5s', '10s', '15s', '20s', '25s', '30s'].map((tick) => <span key={tick}><i />{tick}</span>)}</div>
-          <div className="timeline-takes">{takes.map((take, index) => <TimelineTake key={`${take.id}-${index}`} take={take} selected={selectedTake?.id === take.id} onSelect={() => setSelectedTake(take)} onContinue={() => void continueFrom(take)} onRegenerate={(same) => regenerate(take, same)} />)}
-            {!takes.length && <div className="timeline-empty"><Film size={15} /> Seus takes concluídos aparecerão nesta timeline.</div>}
-            {jobs.filter((job) => job.status === 'erro').map((job) => <div className="timeline-error" key={job.id}><span>ERRO</span>{job.mensagem || job.titulo}</div>)}
-          </div>
+              <div className="quick-pills">
+                <button onClick={() => setAspectRatio('16:9')}>16:9</button>
+                <button onClick={() => setResolucao('720p')}>720p</button>
+                <button onClick={() => setDuracao(5)}>5s</button>
+                <button onClick={() => setMovimento('baixo')}>Movimento baixo</button>
+              </div>
+
+              {aba === 'omni' && (
+                <div className="assistant-audio">
+                  <div className="assistant-section-title">
+                    <div>
+                      <span className="eyebrow">FAIXA DE ÁUDIO</span>
+                      <b>Voz e lip-sync</b>
+                    </div>
+                    {audioCalc && (
+                      <span className="duration-chip">
+                        <AudioLines size={13} />
+                        {formatSeconds(audioCalc.duracao_audio_s)}
+                      </span>
+                    )}
+                  </div>
+
+                  <DropSurface className="audio-drop" accept=".wav,.mp3,audio/wav,audio/mpeg" onFile={(file) => void uploadAudio(file)}>
+                    <div className="audio-drop-icon">
+                      <Upload size={16} />
+                    </div>
+                    <div>
+                      <b>{audioPath ? 'Áudio carregado' : 'Solte WAV ou MP3 aqui'}</b>
+                      <span>{audioPath ? `${formatSeconds(audioCalc?.duracao_audio_s || 0)} · clique para trocar` : 'ou clique para procurar'}</span>
+                    </div>
+                    <ChevronRight size={15} />
+                  </DropSurface>
+
+                  <div className="eleven-mode-toggle">
+                    <button className={elevenMode === 'tts' ? 'active' : ''} onClick={() => setElevenMode('tts')}>
+                      ElevenLabs TTS
+                    </button>
+                    <button className={elevenMode === 'sts' ? 'active' : ''} onClick={() => setElevenMode('sts')}>
+                      ElevenLabs STS
+                    </button>
+                  </div>
+
+                  {elevenMode === 'tts' ? (
+                    <div className="tts-row">
+                      <select
+                        value={selectedVoiceCharacter}
+                        onChange={(event) => setSelectedVoiceCharacter(event.target.value)}
+                        aria-label="Voz do personagem"
+                      >
+                        <option value="">Voz do elenco</option>
+                        {cast
+                          .filter((item) => item.elevenlabs_voice_id)
+                          .map((item) => (
+                            <option key={item.id} value={item.id}>
+                              {item.nome}
+                            </option>
+                          ))}
+                      </select>
+                      <input value={ttsText} onChange={(event) => setTtsText(event.target.value)} placeholder="Fala em PT-BR…" />
+                      <button title="Gerar voz ElevenLabs TTS" onClick={() => void runElevenLabs()} disabled={audioBusy}>
+                        {audioBusy ? <LoaderCircle className="spin" size={15} /> : <Mic2 size={15} />}
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="tts-row sts-row">
+                      <select
+                        value={selectedVoiceCharacter}
+                        onChange={(event) => setSelectedVoiceCharacter(event.target.value)}
+                        aria-label="Voz alvo para STS"
+                      >
+                        <option value="">Escolha a voz alvo do elenco</option>
+                        {cast
+                          .filter((item) => item.elevenlabs_voice_id)
+                          .map((item) => (
+                            <option key={item.id} value={item.id}>
+                              {item.nome}
+                            </option>
+                          ))}
+                      </select>
+                      <button title="Converter áudio-guia com ElevenLabs STS" onClick={() => void runElevenLabs()} disabled={audioBusy || !audioPath}>
+                        {audioBusy ? <LoaderCircle className="spin" size={15} /> : <Mic2 size={15} />}
+                      </button>
+                    </div>
+                  )}
+
+                  <label className="select-field" style={{ marginTop: 8 }}>
+                    <span>Margem de respiro dramático (segundos)</span>
+                    <input
+                      type="number"
+                      min={0}
+                      max={4}
+                      step={0.1}
+                      value={breathingRoom}
+                      onChange={(event) => {
+                        const value = Math.max(0, Math.min(4, Number(event.target.value) || 0))
+                        setBreathingRoom(value)
+                        if (audioPath) void recalculateFrames(audioPath, value)
+                      }}
+                    />
+                  </label>
+
+                  {audioCalc && (
+                    <div className="audio-metrics">
+                      <span>
+                        <small>Respiro</small>
+                        <b>+{audioCalc.margem_respiro_s.toFixed(1)}s</b>
+                      </span>
+                      <span>
+                        <small>Total</small>
+                        <b>{formatSeconds(audioCalc.segundos_totais)}</b>
+                      </span>
+                      <span>
+                        <small>Frames (H3)</small>
+                        <b>{audioCalc.total_frames}</b>
+                      </span>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              <div className="generation-controls">
+                {aba === 'i2v' && (
+                  <FieldSelect
+                    label="Duração"
+                    value={String(duracao)}
+                    onChange={(value) => setDuracao(Number(value))}
+                    options={['3', '5', '10'].map((value) => [value, `${value} segundos`])}
+                  />
+                )}
+                <FieldSelect label="Resolução" value={resolucao} onChange={setResolucao} options={['480p', '720p', '1080p'].map((v) => [v, v])} />
+                <FieldSelect
+                  label="Movimento"
+                  value={movimento}
+                  onChange={setMovimento}
+                  options={[
+                    ['fixo/guan', 'Fixo / Guan'],
+                    ['baixo', 'Baixo'],
+                    ['medio', 'Médio'],
+                    ['alto', 'Alto'],
+                  ]}
+                />
+                <FieldSelect
+                  label="Provedor"
+                  value={provider}
+                  onChange={(v) => setProvider(v as ProvedorVideo)}
+                  options={[
+                    ['comfyui_local', 'ComfyUI Local (L4)'],
+                    ['wan3', config?.cloud_providers?.wan3?.configured ? 'Wan 3.0 (Cloud)' : 'Wan 3.0 (sem chave)'],
+                    ['kling', config?.cloud_providers?.kling?.configured ? 'Kling (Cloud)' : 'Kling (sem chave)'],
+                  ]}
+                />
+              </div>
+
+              <button
+                className="generate-cta"
+                onClick={() => void enqueue(aba === 'omni' ? 'omni' : 'i2v')}
+                disabled={
+                  (provider === 'comfyui_local' && !online) ||
+                  (aba === 'omni' && provider === 'comfyui_local' && (!audioPath || (!chosenRefs.length && !Object.keys(omniUploads).length)))
+                }
+              >
+                <span>{pendingCount ? <LoaderCircle className="spin" size={17} /> : <Sparkles size={17} />}</span>
+                <b>Enfileirar Take</b>
+                <small>{pendingCount ? `${pendingCount} na fila` : provider === 'comfyui_local' ? 'ComfyUI L4' : provider.toUpperCase()}</small>
+                <ChevronRight size={17} />
+              </button>
+
+              <div className="seed-workflow">
+                <span>
+                  Seed <b>{seed}</b>
+                </span>
+                <button onClick={() => setSeed(randomSeed())} title="Nova seed">
+                  <RefreshCw size={13} />
+                </button>
+                <button onClick={() => setShowWorkflow(true)}>
+                  <Settings2 size={13} /> Workflow
+                </button>
+              </div>
+            </section>
+
+            <section className="moodboard-card glass-card">
+              <div className="assistant-section-title">
+                <div>
+                  <span className="eyebrow">MOODBOARD / PERSONA</span>
+                  <b>Elenco & Locações</b>
+                </div>
+                <button className="moodboard-add" title="Abrir biblioteca" onClick={() => setAba('biblioteca')}>
+                  <Plus size={17} />
+                </button>
+              </div>
+              <p className="moodboard-help">Clique para vincular ou arraste um card ao palco.</p>
+              <ReferencePicker
+                cast={cast}
+                locations={locations}
+                selected={chosenRefs}
+                onToggle={toggleRef}
+                onAllocate={() => void allocate()}
+                allocated={allocatedRefs}
+                includeAnchors={includeAnchors}
+                onAnchors={setIncludeAnchors}
+              />
+              <div className="moodboard-footer">
+                <span>{chosenRefs.length + (aba === 'omni' ? Object.keys(omniUploads).length : 0)} selecionada(s)</span>
+                <span>máx. 9 · @image1–@image9</span>
+              </div>
+            </section>
+          </aside>
+        </main>
+      )}
+
+      {aba === 'diretor' && (
+        <DirectorView
+          sceneDescription={sceneDescription}
+          setSceneDescription={setSceneDescription}
+          sceneTakes={sceneTakes}
+          setSceneTakes={setSceneTakes}
+          castCount={cast.length}
+          locationCount={locations.length}
+          resolucao={resolucao}
+          aspectRatio={aspectRatio}
+          busy={sceneBusy}
+          onPlanScene={() => void planScene()}
+          onSendBatch={() => void sendSceneBatch()}
+          onEnqueueTake={(take) => {
+            const mode: ModoWorkflow =
+              take.tipo_workflow === 'Omni_Ref2VA_Audio' ? 'omni' : take.tipo_workflow === 'Text2Video' ? 't2v' : 'i2v'
+            void enqueue(mode, take.prompt_visual, seed + take.ordem, `Take ${take.ordem} · ${take.titulo}`)
+          }}
+        />
+      )}
+
+      {aba === 'imagem' && (
+        <ImageStudioView
+          prompt={imagePrompt}
+          setPrompt={setImagePrompt}
+          resolucao={resolucao}
+          setResolucao={setResolucao}
+          aspectRatio={aspectRatio}
+          setAspectRatio={setAspectRatio}
+          seed={seed}
+          onRandomSeed={() => setSeed(randomSeed())}
+          online={online}
+          busy={jobs.some((j) => j.modo === 'image' && (j.status === 'pendente' || j.status === 'executando'))}
+          lastImage={lastImage}
+          onGenerate={() => void enqueue('image', imagePrompt, seed, 'Frame auxiliar · P-H3-Image', 'comfyui_local')}
+          onUseAsFirstFrame={(img) => void useGeneratedImageAsFirstFrame(img)}
+          onSendToOmni={(img) => void sendGeneratedImageToOmni(img)}
+          onOpenWorkflow={() => setShowWorkflow(true)}
+        />
+      )}
+
+      {aba === 'biblioteca' && (
+        <CastLibraryView
+          count={cast.length + locations.length}
+          cast={cast}
+          locations={locations}
+          kind={entityKind}
+          setKind={setEntityKind}
+          editing={editing}
+          name={entityName}
+          setName={setEntityName}
+          anchor={anchor}
+          setAnchor={setAnchor}
+          voiceId={voiceId}
+          setVoiceId={setVoiceId}
+          saving={savingEntity}
+          onSave={() => void saveEntity()}
+          onEdit={(item, kind) => {
+            setEntityKind(kind)
+            setEditing(item)
+            setEntityName(item.nome)
+            setAnchor(item.prompt_ancora_en)
+            setVoiceId(item.elevenlabs_voice_id || '')
+          }}
+          onCancel={() => {
+            setEditing(null)
+            setEntityName('')
+            setAnchor('')
+            setVoiceId('')
+          }}
+          onDelete={async (item, kind) => {
+            try {
+              if (kind === 'character') await api.deleteCharacter(item.id)
+              else await api.deleteLocation(item.id)
+              await refreshLibrary()
+              notify('Registro removido da biblioteca.')
+            } catch (error) {
+              notify(errorMessage(error))
+            }
+          }}
+          onUploadAngle={async (id, angle, file) => {
+            if (!file) return
+            try {
+              await api.uploadCharacterPhoto(id, angle, file)
+              await refreshLibrary()
+              notify(`Foto ${angleLabels[angle].toLowerCase()} atualizada.`)
+            } catch (error) {
+              notify(errorMessage(error))
+            }
+          }}
+          onDeleteAngle={async (id, angle) => {
+            try {
+              await api.deleteCharacterPhoto(id, angle)
+              await refreshLibrary()
+              notify(`Foto ${angleLabels[angle].toLowerCase()} removida.`)
+            } catch (error) {
+              notify(errorMessage(error))
+            }
+          }}
+          onUploadPlace={async (id, file) => {
+            if (!file) return
+            try {
+              await api.uploadLocationPhoto(id, file)
+              await refreshLibrary()
+              notify('Foto de locação adicionada.')
+            } catch (error) {
+              notify(errorMessage(error))
+            }
+          }}
+          onDeletePlacePhoto={async (id, index) => {
+            try {
+              await api.deleteLocationPhoto(id, index)
+              await refreshLibrary()
+              notify('Foto da locação removida.')
+            } catch (error) {
+              notify(errorMessage(error))
+            }
+          }}
+        />
+      )}
+
+      {aba === 'configuracoes' && (
+        <SettingsView
+          config={config}
+          geminiKey={geminiKey}
+          elevenKey={elevenKey}
+          wan3Key={wan3Key}
+          klingKey={klingKey}
+          defaultFps={defaultFps}
+          defaultBreathing={breathingRoom}
+          onGeminiKeyChange={setGeminiKey}
+          onElevenKeyChange={setElevenKey}
+          onWan3KeyChange={setWan3Key}
+          onKlingKeyChange={setKlingKey}
+          onDefaultFpsChange={setDefaultFps}
+          onDefaultBreathingChange={setBreathingRoom}
+          online={online}
+          wsOnline={wsOnline}
+          vram={vram}
+          pendingCount={pendingCount}
+          saving={savingConfig}
+          freeing={freeingVram}
+          onSave={() => void saveSettings()}
+          onFreeVram={() => void freeVramNow()}
+        />
+      )}
+
+      <TimelineQueueDock
+        capitulo={capitulo}
+        cena={cena}
+        aspectRatio={aspectRatio}
+        resolucao={resolucao}
+        duracaoLabel={aba === 'omni' && audioCalc ? formatSeconds(audioCalc.duracao_audio_s) : `${duracao}s`}
+        movimento={movimento}
+        muted={muted}
+        wsOnline={wsOnline}
+        jobs={jobs}
+        takes={takes}
+        selectedTake={selectedTake}
+        concatBusy={concatBusy}
+        onToggleMute={() => setMuted((value) => !value)}
+        onSelectTake={setSelectedTake}
+        onContinueFrom={(take) => void continueFrom(take)}
+        onRegenerate={regenerate}
+        onCancelJob={(jobId) => void cancelJob(jobId)}
+        onConcatScene={() => void concatCurrentScene()}
+        onOpenWorkflow={() => setShowWorkflow(true)}
+      />
+
+      {showWorkflow && (
+        <WorkflowModal
+          mode={activeWorkflowMode}
+          config={workflows[activeWorkflowMode]}
+          onClose={() => setShowWorkflow(false)}
+          onSave={(value) => {
+            setWorkflows((prev) => ({ ...prev, [activeWorkflowMode]: value }))
+            localStorage.setItem(`novela-workflow-${activeWorkflowMode}`, JSON.stringify(value))
+            setShowWorkflow(false)
+            notify('Workflow e mapeamentos salvos neste navegador.')
+          }}
+        />
+      )}
+
+      {optimization && (
+        <OptimizationModal
+          original={prompt}
+          optimized={optimization.prompt_otimizado}
+          warnings={optimization.avisos}
+          onClose={() => setOptimization(null)}
+          onApply={() => {
+            setPromptBeforeOptimization(prompt)
+            setPrompt(optimization.prompt_otimizado)
+            setOptimization(null)
+            notify('Prompt otimizado aplicado. Você pode restaurar o original abaixo do campo de prompt.')
+          }}
+        />
+      )}
+
+      {toast && (
+        <div className="toast">
+          <span>{toast}</span>
+          <button onClick={() => setToast('')} aria-label="Fechar aviso">
+            <X size={15} />
+          </button>
         </div>
-        <div className="timeline-controls"><div className="timeline-playback"><button title="Anterior" onClick={() => takes[1] && setSelectedTake(takes[1])}><ChevronDown className="rotate-left" size={16} /></button><button title={muted ? 'Ativar som' : 'Silenciar'} onClick={() => setMuted((value) => !value)}>{muted ? <VolumeX size={16} /> : <Volume2 size={16} />}</button><button className="timeline-play" title="Selecionar último take" onClick={() => takes[0] && setSelectedTake(takes[0])}><Play size={16} fill="currentColor" /></button><button title="Continuar do último frame" onClick={() => takes[0] && void continueFrom(takes[0])}><ChevronRight size={16} /></button></div><div className="timeline-specs"><span><Move size={13} />{aspectRatio}</span><span><Aperture size={13} />{resolucao}</span><span><Film size={13} />{aba === 'omni' && audioCalc ? formatSeconds(audioCalc.duracao_audio_s) : `${duracao}s`}</span><span><Sparkles size={13} />{movimento === 'medio' ? 'Médio' : movimento}</span></div><div className="timeline-actions">{takes[0] && <button onClick={() => void continueFrom(takes[0])}><RefreshCw size={14} /> Continuar do último frame</button>}{takes[0] && <button onClick={() => regenerate(takes[0], false)}><Sparkles size={14} /> Regerar</button>}<button title="Configurar workflow" onClick={() => setShowWorkflow(true)}><Settings2 size={15} /></button></div></div>
-      </TimelineBar>
-
-      {showWorkflow && <WorkflowModal mode={aba === 'omni' ? 'omni' : 'i2v'} config={modeWorkflow} onClose={() => setShowWorkflow(false)} onSave={(value) => { if (aba === 'omni') { setWorkflowOmni(value); localStorage.setItem('novela-workflow-omni', JSON.stringify(value)) } else { setWorkflowI2v(value); localStorage.setItem('novela-workflow-i2v', JSON.stringify(value)) } setShowWorkflow(false); notify('Workflow e mapeamentos salvos neste navegador.') }} />}
-      {optimization && <OptimizationModal original={prompt} optimized={optimization.prompt_otimizado} warnings={optimization.avisos} onClose={() => setOptimization(null)} onApply={() => { setPromptBeforeOptimization(prompt); setPrompt(optimization.prompt_otimizado); setOptimization(null); notify('Prompt otimizado aplicado. Você pode restaurar o original no campo de prompt.') }} />}
-      {toast && <div className="toast"><span>{toast}</span><button onClick={() => setToast('')} aria-label="Fechar aviso"><X size={15} /></button></div>}
+      )}
     </div>
   )
 }
-
-
-
-export default App;

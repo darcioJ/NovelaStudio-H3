@@ -1,6 +1,8 @@
-export type Aba = 'i2v' | 'omni' | 'diretor' | 'biblioteca' | 'configuracoes'
+export type Aba = 'i2v' | 'omni' | 'diretor' | 'imagem' | 'biblioteca' | 'configuracoes'
 export type Angulo = 'close' | 'frente' | 'perfil' | 'costas'
 export type TipoReferencia = 'elenco' | 'locacao'
+export type ModoWorkflow = 'i2v' | 'omni' | 't2v' | 'image'
+export type ProvedorVideo = 'comfyui_local' | 'wan3' | 'kling'
 
 export interface Entidade {
   id: string
@@ -45,6 +47,7 @@ export interface CalculoFrames {
   margem_respiro_s: number
   segundos_totais: number
   fps: number
+  frames_brutos?: number
   total_frames: number
 }
 
@@ -67,6 +70,7 @@ export interface TakeSalvo {
   take: number
   output_video_path: string
   workflow?: string
+  provider?: string
   audio_path?: string | null
   prompt_original?: string
   prompt_usado?: string
@@ -74,12 +78,88 @@ export interface TakeSalvo {
   criado_em: string
 }
 
-export interface TrabalhoFila {
+export interface ImagemGerada {
   id: string
+  capitulo: number
+  cena: number
+  relative_path: string
+  arquivo_local: string
+  prompt_original?: string
+  prompt_usado?: string
+  seed?: number | null
+  criado_em: string
+}
+
+export interface QueueJob {
+  id: string
+  status: 'pendente' | 'executando' | 'concluido' | 'erro' | 'cancelado'
+  modo: ModoWorkflow
+  provider: ProvedorVideo
   titulo: string
-  status: 'pendente' | 'executando' | 'concluido' | 'erro'
-  mensagem?: string
-  take?: TakeSalvo
+  progresso: number
+  mensagem?: string | null
+  capitulo: number
+  cena: number
+  seed?: number | null
+  take?: TakeSalvo | null
+  imagem?: ImagemGerada | null
+  criado_em: string
+  atualizado_em: string
+}
+
+export interface SecretState {
+  configured: boolean
+  mascara: string | null
+}
+
+export interface StudioConfig {
+  gemini_api_key: SecretState
+  elevenlabs_api_key: SecretState
+  wan3_api_key: SecretState
+  kling_api_key: SecretState
+  gemini_model: string
+  default_fps: number
+  default_breathing_room_s: number
+  cloud_providers: Record<string, { configured: boolean }>
+}
+
+export interface VramInfo {
+  name?: string
+  usedGb: number
+  totalGb: number
+  freeGb: number
+}
+
+export interface HealthResponse {
+  status: string
+  comfyui: string
+  storage_root?: string
+  erro?: string
+  system_stats?: {
+    devices?: Array<{
+      name?: string
+      vram_total?: number
+      vram_free?: number
+    }>
+  }
+}
+
+export interface ConcatResult {
+  capitulo: number
+  cena: number
+  takes_unidos: number
+  output_video_path: string
+  download_url: string
+}
+
+export interface QueueSocketEvent {
+  tipo?: string
+  job_id?: string
+  status?: QueueJob['status'] | 'conectado'
+  modo?: ModoWorkflow
+  titulo?: string
   progresso?: number
-  request?: Record<string, unknown>
+  mensagem?: string
+  take?: TakeSalvo | null
+  imagem?: ImagemGerada | null
 }

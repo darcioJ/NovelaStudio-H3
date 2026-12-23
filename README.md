@@ -1,39 +1,36 @@
 # NovelaStudio H3
 
-Estúdio web em português para planejar e produzir takes de novela com MiniMax H3 no ComfyUI. A aplicação combina uma interface React, um backend FastAPI e persistência local ou no Google Drive.
+Estúdio web em **Português (PT-BR)** para planejar e produzir takes de novela com **MiniMax H3** no ComfyUI (GPU NVIDIA L4 — 24 GB VRAM), combinando frontend React, backend FastAPI e persistência local ou no Google Drive.
 
-## O que inclui
+## Recursos
 
-- Geração I2V com primeiro frame e modo Omni `Ref2VA` com áudio e referências `@image1` a `@image9`.
-- Templates MiniMax H3 incluídos em `workflows/`, carregados automaticamente pelo backend. Também é possível importar workflow JSON pela interface.
-- Validação dos nós e entradas do workflow via ComfyUI `/object_info` antes da geração.
-- Biblioteca persistente de personagens e locações, organização `Capítulos/Cap_XX/Cena_YY/Take_ZZ.mp4` e metadados JSON por take.
-- Cálculo de frames a partir da duração do áudio, com FPS e margem de respiro configuráveis.
-- Extração do último frame com FFmpeg para continuidade entre takes.
-- Integrações opcionais com Gemini (`gemini-helium`) para otimizar prompts e dividir cenas e com ElevenLabs para TTS/STS.
-- Atualizações da fila via WebSocket e galeria de takes.
+- **I2V** (Primeiro Frame / Frame Inicial e Final) e **Modo Omni `Ref2VA`** com `@image1`–`@image9` e sincronia labial por áudio.
+- **Modo Diretor IA** (Gemini `gemini-helium`) com otimização não-destrutiva de prompts (botão explícito + diff) e decupagem em takes revisáveis/reordenáveis.
+- **Imagem sem Censura (Opcional)** (`P-H3-Image` / FLUX) com liberação automática de VRAM (`POST /free`) ao alternar perfis.
+- **Biblioteca de Elenco & Locações** persistente com 4 ângulos por personagem (`close`, `frente`, `perfil`, `costas`), fotos amplas de cenários e exclusão individual.
+- **Fila assíncrona sequencial** persistida em SQLite (`GET/POST /api/queue`, cancelamento/interrupção) com progresso em tempo real via WebSocket (`/ws/queue`).
+- **Pipeline de áudio e FFmpeg**: leitura de duração `.wav`/`.mp3`, margem de respiro configurável, alinhamento ao grid MiniMax H3 (`17k + 5`), concatenação normalizada por cena (`POST /api/scenes/{cap}/{cena}/concat`), download `.mp4` e exportação `.zip`.
+- **ElevenLabs TTS/STS** e **fallbacks modulares em nuvem** (**Wan 3.0** / **Kling**).
+- Templates prontos em `workflows/`: `minimax_h3_i2v_api.json`, `minimax_h3_omni_ref2va_api.json`, `minimax_h3_t2v_api.json` e `ph3_image_flux_api.json`.
 
 ## Requisitos
 
-- Python 3.11 ou superior.
-- Node.js 20 ou superior e npm.
-- FFmpeg com `ffmpeg` e `ffprobe` disponíveis no `PATH`.
-- ComfyUI acessível em `http://127.0.0.1:8188`, com os modelos MiniMax H3 e nós necessários instalados.
-- GPU NVIDIA compatível recomendada para o ComfyUI. O notebook Colab foi preparado para L4 de 24 GB ou A100.
+- Python 3.11+
+- Node.js 20+ e npm
+- FFmpeg (`ffmpeg` e `ffprobe`) no `PATH`
+- ComfyUI em `http://127.0.0.1:8188`
 
 ## Executar localmente
 
-Instale o FFmpeg (por exemplo, `brew install ffmpeg` no macOS) e prepare o backend:
-
 ```bash
 cd backend
-python3 -m venv .venv
+python3.12 -m venv .venv
 source .venv/bin/activate
-pip install -r requirements.txt
+pip install -r requirements-dev.txt
 uvicorn main:app --host 127.0.0.1 --port 8190
 ```
 
-Em outro terminal, inicie o frontend de desenvolvimento:
+Em outro terminal:
 
 ```bash
 cd frontend
@@ -41,43 +38,29 @@ npm ci
 npm run dev
 ```
 
-Abra `http://127.0.0.1:5173`. O Vite encaminha `/api` e `/ws` ao FastAPI na porta `8190`. Para servir a interface pelo próprio FastAPI, execute `npm run build` em `frontend/` e abra `http://127.0.0.1:8190`.
+Abra `http://127.0.0.1:5173` (o Vite encaminha `/api` e `/ws` ao FastAPI na porta `8190`). Para servir o build pelo próprio FastAPI, execute `npm run build` em `frontend/` e acesse `http://127.0.0.1:8190`.
 
-O backend usa `http://127.0.0.1:8188` para o ComfyUI. Ajuste `COMFYUI_URL` e `COMFYUI_WS_URL` se a instalação usar outro endereço.
+## Google Colab Pro (L4)
 
-## Google Colab
+Abra [`notebook/NovelaStudio_Colab.ipynb`](notebook/NovelaStudio_Colab.ipynb) e execute as células em ordem. Consulte [`docs/COLAB.md`](docs/COLAB.md) e [`docs/CONFIGURACAO.md`](docs/CONFIGURACAO.md).
 
-Abra [`notebook/NovelaStudio_Colab.ipynb`](notebook/NovelaStudio_Colab.ipynb) no Colab e execute as células na ordem. O notebook prepara o ComfyUI e os modelos, instala as dependências, monta o Drive e expõe o estúdio pela porta `8190`. Leia [`docs/COLAB.md`](docs/COLAB.md) antes da primeira execução.
-
-## Configuração e dados
-
-O armazenamento persistente é definido por `NOVELA_STORAGE_ROOT`. No Colab, o padrão é `/content/drive/MyDrive/NovelaStudio`; se o Drive não estiver montado, o backend usa `./data`. Veja [`docs/CONFIGURACAO.md`](docs/CONFIGURACAO.md) para variáveis, credenciais e layout dos arquivos.
-
-As chaves Gemini e ElevenLabs podem ser fornecidas pela aba Configurações ou por variáveis de ambiente `GEMINI_API_KEY` e `ELEVENLABS_API_KEY`. O endpoint de configuração retorna apenas estado mascarado. Não coloque chaves em arquivos versionados.
-
-## API
-
-O FastAPI oferece documentação interativa em `/docs` e schema OpenAPI em `/openapi.json`. A lista resumida de rotas está em [`docs/API.md`](docs/API.md).
-
-## Verificações
+## Verificações e Testes
 
 ```bash
-cd frontend && npm run build
-cd ../backend && python -m compileall -q .
+# Backend
+cd backend && .venv/bin/pytest -v
+
+# Frontend
+cd ../frontend && npx tsc --noEmit && npm run build
 ```
 
-Os templates JSON ficam em `workflows/`. O workflow ativo pode ser personalizado na interface; workflows customizados precisam corresponder aos nós instalados na versão do ComfyUI em uso.
-
-## Estrutura do projeto
+## Estrutura
 
 ```text
-backend/       API FastAPI, integrações e persistência
-frontend/      Interface React, TypeScript, Tailwind e Vite
-notebook/      Launcher para Google Colab
-workflows/     Templates MiniMax H3 em formato API
-docs/          Guias de configuração, operação e API
+backend/       API FastAPI, worker de fila, ponte ComfyUI, áudio/ffmpeg e testes pytest
+frontend/      Estúdio web React + TypeScript + Tailwind + Vite (100% PT-BR)
+notebook/      Launcher para Google Colab Pro (L4)
+workflows/     Templates JSON no formato API do ComfyUI
+docs/          Guias de API, configuração e operação no Colab
+.agents/       Skills especializadas descobertas pelo Antigravity
 ```
-
-## Segurança
-
-O projeto não implementa autenticação de usuários. Execute o backend em ambiente confiável e não exponha diretamente a porta `8190` à Internet sem colocar uma camada de autenticação e controle de acesso. Credenciais e mídias ficam no armazenamento configurado; mantenha esse diretório fora do Git e proteja o acesso ao Drive.

@@ -9,16 +9,16 @@
 ## 2. Arquitetura em 3 Camadas e Convenção de Pastas
 
 - `notebook/NovelaStudio_Colab.ipynb` — **Camada A (Launcher Colab):** notebook enxuto de 3 a 4 células. Monta o Drive, prepara o ComfyUI + pesos quantizados em disco local efêmero, inicia ComfyUI headless (`127.0.0.1:8188`) e o servidor web (`8190`), expõe via `google.colab.kernel.proxyPort(8190)`, inclui script anti-idle e aviso explícito de encerramento seguro (`Disconnect and delete runtime`).
-- `backend/` — **Camada B (Orquestrador Python / FastAPI na porta `8190`):** ponte REST/WebSocket com o ComfyUI, validador pré-voo de nós, cálculo automático de duração por áudio, fila estritamente sequencial, concatenação e empacotamento via `ffmpeg`, persistência de elenco/locações/takes no Drive e adaptadores de APIs externas.
+- `backend/` — **Camada B (Orquestrador Python / FastAPI na porta `8190`):** ponte REST/WebSocket com o ComfyUI, validador pré-voo de nós, cálculo automático de duração por áudio, fila assíncrona estritamente sequencial, concatenação e empacotamento via `ffmpeg`, persistência de elenco/locações/takes/fila no Drive e adaptadores de APIs externas.
 - `frontend/` — **Camada C (Estúdio Web React + TypeScript + Tailwind CSS + Vite):** interface 100% PT-BR servida pelo FastAPI na porta `8190`. Módulos obrigatórios:
   1. **I2V** (Primeiro Frame / Frame Inicial e Final);
   2. **Modo Omni (`Ref2VA` + Lip-Sync)** (`@image1`..`@image9`, vídeo de referência e áudio externo);
   3. **Modo Diretor / Roteiro de Cena** (Agente Gemini `gemini-helium`);
   4. **Imagem sem Censura (Opcional)** (`P-H3-Image` / FLUX);
   5. **Biblioteca de Elenco & Locações** (CRUD persistente);
-  6. **Painel de Fila & Galeria** (progresso em tempo real, player, seed, download `.mp4` e `.zip`).
-- `AGENTS/skills/` — skills especializadas sob demanda, registradas em `.agents/skills.json`.
-- `.agents/skills.json` — manifesto que habilita a descoberta automática de `AGENTS/skills/`.
+  6. **Painel de Fila & Galeria** (progresso em tempo real, player, seed, concatenação `ffmpeg`, download `.mp4` e `.zip`).
+- `workflows/` — templates JSON validados no formato API do ComfyUI (`minimax_h3_i2v_api.json`, `minimax_h3_omni_ref2va_api.json`, `minimax_h3_t2v_api.json`, `ph3_image_flux_api.json`).
+- `.agents/skills/` — skills especializadas sob demanda, descobertas nativamente pelo Antigravity.
 
 ---
 
@@ -27,21 +27,21 @@
 ### 3.1 Teto de VRAM (22,5 GB na NVIDIA L4 — 24 GB)
 - A fila do backend DEVE executar **estritamente 1 job por vez** no ComfyUI (nunca disparar gerações concorrentes).
 - Usar exclusivamente os pesos quantizados definidos para caber na L4:
-  - **Diffusion Model:** `int8` / `fp8` com aceleração Turbo 6–8 steps fundida (ex.: `Minimax-h3_Singularity_x_10Eros-Max_PRISM_int8` ou `Comfy-Org/MiniMax-H3` `Ref2VA`).
+  - **Diffusion Model:** `int8` / `fp8` com aceleração Turbo 4–8 steps (ex.: `Comfy-Org/MiniMax-H3` `fl2va`/`ref2va` `int8` ou `Minimax-h3_Singularity_x_10Eros-Max_PRISM_int8`).
   - **Text Encoder:** `qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors`.
   - **Video VAE:** `minimax_h3_video_vae_int8_convrot.safetensors`.
   - **Audio VAE:** `minimax_h3_audio_vae_fp32.safetensors`.
-- Nunca carregar modelos extras simultaneamente na VRAM. Ao alternar para o módulo auxiliar de imagem (`P-H3-Image` / FLUX) ou retornar ao MiniMax H3, chamar `POST /free` no ComfyUI (`unload_models: true, free_memory: true`).
+- Nunca carregar modelos extras simultaneamente na VRAM. Ao alternar entre perfis (`i2v`, `omni`, `t2v`, `image`) ou após OOM, chamar `POST /free` no ComfyUI (`unload_models: true, free_memory: true`).
 
 ### 3.2 Compatibilidade de Nós ComfyUI e Concatenação via `ffmpeg`
 - Antes de todo `POST /prompt`, validar o workflow JSON preenchido contra `GET /object_info` do ComfyUI para impedir erros `required_input_missing` (especialmente em nós sensíveis como `MiniMaxH3MotionContext`, que exige `geiru_drop`, `hold` e `sound_release`).
 - Toda concatenação/junção de takes e cenas DEVE ser executada via **`ffmpeg` no backend Python**, nunca por custom nodes instáveis do ComfyUI.
-- Workflows suportados como templates JSON validados: `I2V_FirstFrame`, `I2V_FirstLastFrame`, `Omni_Ref2VA_Audio`, `Text2Video` (e fluxo auxiliar `P-H3-Image` / FLUX).
+- Workflows suportados em `workflows/`: `minimax_h3_i2v_api.json`, `minimax_h3_omni_ref2va_api.json`, `minimax_h3_t2v_api.json` e `ph3_image_flux_api.json`.
 
 ### 3.3 Cálculo Determinístico de Duração por Áudio
-- Ao anexar áudio de fala (`.wav`/`.mp3`), ler a duração exata via `ffprobe` (com fallback `mutagen`/`librosa`).
+- Ao anexar áudio de fala (`.wav`/`.mp3`), ler a duração exata via `ffprobe` (com fallback `mutagen`).
 - Somar margem configurável de respiro dramático (padrão `+1.5s` a `+2.0s`).
-- Converter para frames usando exatamente: `total_frames = round(fps * segundos_totais) + 1` (respeitando o limite seguro de VRAM).
+- Converter para frames usando `frames_brutos = round(fps * segundos_totais) + 1`, alinhando para cima ao grid do MiniMax H3 (`17k + 5`, respeitando o teto seguro de VRAM `NOVELA_MAX_FRAMES`).
 
 ### 3.4 Sem Reescrita Destrutiva de Prompts
 - O refinamento via Gemini (`gemini-helium`) **só pode ser disparado** por ação explícita do usuário no botão **"Otimizar Prompt com Diretor IA"**.
@@ -74,14 +74,14 @@
 
 ## 5. Fases de Implementação
 
-1. **Fase 1:** Estrutura (`notebook/`, `backend/`, `frontend/`) + cliente REST/WebSocket funcional do ComfyUI com suporte a **I2V** e **Omni (`Ref2VA` + Áudio)**.
+1. **Fase 1:** Estrutura (`notebook/`, `backend/`, `frontend/`, `workflows/`) + cliente REST/WebSocket funcional do ComfyUI com suporte a **I2V**, **Omni (`Ref2VA` + Áudio)**, **T2V** e **Imagem auxiliar**.
 2. **Fase 2:** **Biblioteca de Elenco e Locações** persistente no Google Drive + leitor automático de duração de áudio `.wav`/`.mp3`.
-3. **Fase 3:** **Agente Diretor (`gemini-helium`)**, integração opcional **ElevenLabs**, fila em lote, fallbacks modulares e concatenação via **`ffmpeg`** por cena/capítulo.
+3. **Fase 3:** **Agente Diretor (`gemini-helium`)**, integração opcional **ElevenLabs (TTS/STS)**, fila assíncrona persistida, fallbacks modulares (**Wan 3.0 / Kling**) e concatenação via **`ffmpeg`** por cena/capítulo + exportação `.zip`.
 4. **Fase 4:** Empacotamento do launcher **`notebook/NovelaStudio_Colab.ipynb`** (3 a 4 células) pronto para Google Colab Pro (L4).
 
 ---
 
-## 6. Skills do Projeto (`AGENTS/skills/`)
+## 6. Skills do Projeto (`.agents/skills/`)
 
 Ativar a skill correspondente **antes** de implementar ou alterar cada domínio:
 

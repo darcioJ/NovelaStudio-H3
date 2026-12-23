@@ -28,12 +28,11 @@ Garantir comunicação confiável, validada e estritamente sequencial entre o ba
 
 ## Templates JSON Parametrizados
 
-Manter os workflows em `backend/app/workflows/` com nomes padronizados:
-- `I2V_FirstFrame.json` — take guiado por imagem inicial.
-- `I2V_FirstLastFrame.json` — take com interpolação entre frame inicial e final.
-- `Omni_Ref2VA_Audio.json` — multi-referência (`@image1`..`@image9`, vídeo de referência opcional) + áudio externo para lip-sync.
-- `Text2Video.json` — geração direta a partir de prompt.
-- `PH3_Image_Flux.json` (opcional) — geração/edição auxiliar de frames estáticos.
+Manter os workflows em `workflows/` (na raiz do repositório) com nomes padronizados:
+- `minimax_h3_i2v_api.json` — take guiado por imagem inicial (e frame final opcional).
+- `minimax_h3_omni_ref2va_api.json` — multi-referência (`@image1`..`@image9`, vídeo de referência opcional) + áudio externo para lip-sync.
+- `minimax_h3_t2v_api.json` — geração direta a partir de prompt.
+- `ph3_image_flux_api.json` (opcional) — geração/edição auxiliar de frames estáticos.
 
 ### Parâmetros de Injeção Padronizados
 Implementar injeção por mapeamento explícito (`node_id` / `input_name` documentado por template), nunca por substituição textual frágil em JSON bruto:
@@ -68,4 +67,4 @@ Implementar injeção por mapeamento explícito (`node_id` / `input_name` docume
 - [ ] Teste simulando eventos WebSocket (`progress` → `executed` → `/history` → `/view`) atualizando o status do job.
 - [ ] Teste comprovando que 3 jobs enfileirados em paralelo são despachados estritamente 1 por vez.
 - [ ] Teste verificando chamada a `POST /free` ao alternar de workflow de vídeo para `PH3_Image_Flux`.
-- [ ] Validação sintática de todos os arquivos JSON em `backend/app/workflows/`.
+- [ ] Validação sintática de todos os arquivos JSON em `workflows/`.
