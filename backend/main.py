@@ -508,7 +508,8 @@ async def _generate_impl(request: GenerateRequest) -> dict[str, Any]:
                         if isinstance(candidate, dict) and candidate.get("class_type") == "LoadImage":
                             workflow.pop(str(link[0]), None)
     elif "last_frame" not in bindings:
-        for node in workflow.values():
+        # O loop remove o LoadImage opcional e altera workflow; percorra um snapshot.
+        for node in list(workflow.values()):
             if isinstance(node, dict) and node.get("class_type") == "MiniMaxH3ImageToVideo":
                 link = (node.get("inputs") or {}).pop("last_frame", None)
                 if isinstance(link, list) and link and str(link[0]) in workflow:
