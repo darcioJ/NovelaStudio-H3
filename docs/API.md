@@ -24,7 +24,7 @@ O FastAPI publica o schema interativo em `/docs` e `/openapi.json`. Todas as rot
 | `POST /api/continuity/last-frame` | Extrai o último frame com FFmpeg e envia a imagem ao ComfyUI |
 | `GET /api/files/{relative_path}` | Serve arquivos dentro da raiz de armazenamento |
 
-O cálculo usa `round(fps * (duração + margem)) + 1` e respeita `NOVELA_MAX_FRAMES`. Caminhos enviados ao backend precisam apontar para arquivos dentro de `NOVELA_STORAGE_ROOT`.
+O cálculo parte de `round(fps * (duração + margem)) + 1` e arredonda para cima até o grid MiniMax H3 `17k + 5` (por exemplo, 121 passa a 124). `NOVELA_MAX_FRAMES` limita a contagem calculada antes desse alinhamento. Caminhos enviados ao backend precisam apontar para arquivos dentro de `NOVELA_STORAGE_ROOT`.
 
 ## Biblioteca e galeria
 

@@ -14,7 +14,7 @@ from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from app.audio import audio_duration, frame_count
+from app.audio import align_h3_frames, audio_duration, frame_count
 from app.comfyui import ComfyUIClient, ComfyUIError
 from app.config import COMFYUI_INPUT_DIR, DEFAULT_BREATHING_ROOM_S, DEFAULT_FPS, MAX_FRAMES, STORAGE_ROOT
 from app.integrations import break_scene, config_status, elevenlabs_audio, optimize_prompt, update_secrets
@@ -145,6 +145,30 @@ def _stored_path(path_text: str) -> Path:
     if not candidate.is_file():
         raise HTTPException(404, "Arquivo não encontrado na pasta de persistência.")
     return candidate
+
+
+def _remove_empty_load_images(workflow: dict[str, Any]) -> None:
+    """Remove vazios e suas ligações, sem deixar referências penduradas."""
+    empty_ids: set[str] = set()
+    for node_id, node in list(workflow.items()):
+        if not isinstance(node, dict) or node.get("class_type") != "LoadImage":
+            continue
+        image = (node.get("inputs") or {}).get("image")
+        if image is None or isinstance(image, str) and not image.strip():
+            empty_ids.add(str(node_id))
+    if not empty_ids:
+        return
+    for node_id, node in list(workflow.items()):
+        if not isinstance(node, dict):
+            continue
+        inputs = node.get("inputs") or {}
+        for input_name, value in list(inputs.items()):
+            if isinstance(value, list) and len(value) >= 2 and str(value[0]) in empty_ids:
+                if node.get("class_type") == "MiniMaxH3ImageToVideo" and input_name == "first_frame":
+                    raise HTTPException(422, "O nó first_frame está ligado a um LoadImage vazio; envie uma imagem inicial.")
+                inputs.pop(input_name, None)
+    for node_id in empty_ids:
+        workflow.pop(node_id, None)
 
 
 @app.get("/api/health")
@@ -479,8 +503,10 @@ async def generate(request: GenerateRequest) -> dict[str, Any]:
 async def _generate_impl(request: GenerateRequest) -> dict[str, Any]:
     workflow = json.loads(json.dumps(request.workflow))
     bindings = {name: binding.model_dump() for name, binding in request.bindings.items()}
-    if request.modo == "i2v" and "first_frame" not in bindings:
-        raise HTTPException(422, "Modo I2V exige o mapeamento 'first_frame' para a imagem inicial.")
+    if request.modo == "i2v" and (
+        "first_frame" not in bindings or bindings["first_frame"].get("value") in (None, "")
+    ):
+        raise HTTPException(422, "Modo I2V exige o mapeamento 'first_frame' com uma imagem inicial.")
     if request.modo == "omni":
         if not {"audio", "total_frames"}.issubset(bindings) or not request.audio_path:
             raise HTTPException(422, "Modo Omni exige os mapeamentos 'audio' e 'total_frames', além de audio_path para calcular os frames.")
@@ -507,17 +533,21 @@ async def _generate_impl(request: GenerateRequest) -> dict[str, Any]:
                         candidate = workflow[str(link[0])]
                         if isinstance(candidate, dict) and candidate.get("class_type") == "LoadImage":
                             workflow.pop(str(link[0]), None)
-    elif "last_frame" not in bindings:
-        # O loop remove o LoadImage opcional e altera workflow; percorra um snapshot.
-        for node in list(workflow.values()):
-            if isinstance(node, dict) and node.get("class_type") == "MiniMaxH3ImageToVideo":
-                link = (node.get("inputs") or {}).pop("last_frame", None)
-                if isinstance(link, list) and link and str(link[0]) in workflow:
-                    candidate = workflow[str(link[0])]
-                    if isinstance(candidate, dict) and candidate.get("class_type") == "LoadImage":
-                        workflow.pop(str(link[0]), None)
+    elif "total_frames" in bindings:
+        requested_frames = bindings["total_frames"].get("value")
+        if isinstance(requested_frames, bool):
+            raise HTTPException(422, "A quantidade de frames do I2V precisa ser um inteiro positivo.")
+        try:
+            requested_frames = int(requested_frames)
+        except (TypeError, ValueError) as exc:
+            raise HTTPException(422, "A quantidade de frames do I2V precisa ser um inteiro positivo.") from exc
+        try:
+            bindings["total_frames"]["value"] = align_h3_frames(requested_frames)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
     try:
         comfy.apply_bindings(workflow, bindings)
+        _remove_empty_load_images(workflow)
         info = await comfy.object_info()
         comfy.validate_workflow(workflow, info)
         async def report_progress(event: dict[str, Any]) -> None:
@@ -533,7 +563,7 @@ async def _generate_impl(request: GenerateRequest) -> dict[str, Any]:
         if video:
             metadata = {"workflow": request.modo, "prompt_original": request.prompt_original,
                         "prompt_usado": request.prompt_usado or request.prompt_original, "seed": request.seed,
-                        "fps": request.fps, "total_frames": estimate["total_frames"] if request.modo == "omni" else None,
+                        "fps": request.fps, "total_frames": estimate["total_frames"] if request.modo == "omni" else bindings.get("total_frames", {}).get("value"),
                         "duracao_s": estimate["segundos_totais"] if request.modo == "omni" else None,
                         "resolucao": request.resolucao, "aspect_ratio": request.aspect_ratio,
                         "movimento": request.movimento, "referencias": [ref.model_dump() for ref in request.referencias],

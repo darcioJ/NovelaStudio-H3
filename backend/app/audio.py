@@ -37,8 +37,16 @@ def frame_count(duration_s: float, fps: float, breathing_room_s: float, max_fram
     if duration_s <= 0 or fps <= 0 or breathing_room_s < 0:
         raise ValueError("Duração e FPS devem ser positivos; a margem não pode ser negativa.")
     total_s = duration_s + breathing_room_s
-    frames = round(fps * total_s) + 1
-    if frames > max_frames:
-        raise ValueError(f"O cálculo resultou em {frames} frames, acima do limite configurado de {max_frames}. Reduza a duração ou a margem.")
+    requested_frames = round(fps * total_s) + 1
+    if requested_frames > max_frames:
+        raise ValueError(f"O cálculo resultou em {requested_frames} frames, acima do limite configurado de {max_frames}. Reduza a duração ou a margem.")
+    frames = align_h3_frames(requested_frames)
     return {"duracao_audio_s": duration_s, "margem_respiro_s": breathing_room_s,
             "segundos_totais": total_s, "fps": fps, "total_frames": frames}
+
+
+def align_h3_frames(frames: int) -> int:
+    """Arredonda para cima ao grid de frames MiniMax H3: 17k + 5."""
+    if frames < 1:
+        raise ValueError("A contagem de frames deve ser positiva.")
+    return 5 + 17 * max(0, (frames - 5 + 16) // 17)
