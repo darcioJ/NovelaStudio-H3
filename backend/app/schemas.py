@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from typing import Literal
 
 from pydantic import BaseModel, Field, field_validator
@@ -15,6 +16,29 @@ class SceneTake(BaseModel):
     referencias_sugeridas: list[str] = Field(default_factory=list)
     movimento: Literal["fixo/guan", "baixo", "medio", "alto"]
     duracao_estimada_s: float = Field(gt=0)
+
+    @field_validator("tipo_workflow", mode="before")
+    @classmethod
+    def normalize_workflow_type(cls, value: object) -> object:
+        if not isinstance(value, str):
+            return value
+
+        normalized = re.sub(r"[^a-z0-9]+", "", value.casefold())
+        aliases = {
+            "i2v": "I2V_FirstFrame",
+            "i2vfirst": "I2V_FirstFrame",
+            "i2vfirstframe": "I2V_FirstFrame",
+            "i2vfirstlast": "I2V_FirstLastFrame",
+            "i2vfirstlastframe": "I2V_FirstLastFrame",
+            "omni": "Omni_Ref2VA_Audio",
+            "ref2va": "Omni_Ref2VA_Audio",
+            "omniref2va": "Omni_Ref2VA_Audio",
+            "omniref2vaaudio": "Omni_Ref2VA_Audio",
+            "t2v": "Text2Video",
+            "texttovideo": "Text2Video",
+            "text2video": "Text2Video",
+        }
+        return aliases.get(normalized, value)
 
     @field_validator("referencias_sugeridas")
     @classmethod

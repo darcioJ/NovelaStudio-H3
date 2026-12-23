@@ -200,6 +200,8 @@ async def break_scene(
         "Divida a cena em takes cinematográficos editáveis. Retorne somente um array JSON conforme o schema "
         "com os campos: ordem, tipo_workflow, titulo, prompt_visual, fala_ptbr, personagem_falante, "
         "referencias_sugeridas (@image1..@image9), movimento (fixo/guan, baixo, medio, alto) e duracao_estimada_s. "
+        "Em tipo_workflow, use exatamente um destes valores: I2V_FirstFrame, I2V_FirstLastFrame, "
+        "Omni_Ref2VA_Audio ou Text2Video. Não use abreviações como i2v, omni ou t2v. "
         "Não enfileire nem gere mídia. Falas devem permanecer em português brasileiro.\n"
         f"Resolução: {resolution}; proporção: {aspect_ratio}\n"
         f"Entidades: {json.dumps(entities, ensure_ascii=False)}\nCena: {description}"
