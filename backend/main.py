@@ -87,6 +87,8 @@ class GenerateRequest(BaseModel):
     workflow: dict[str, Any] = Field(default_factory=dict)
     bindings: dict[str, Binding] = Field(default_factory=dict)
     audio_path: str | None = None
+    duracao_s: float | None = Field(default=None, gt=0, le=15)
+    usar_duracao_audio: bool = True
     fps: float = Field(default=get_default_fps(), gt=0)
     margem_respiro_s: float = Field(default=get_default_breathing_room_s(), ge=0)
     capitulo: int = Field(default=1, ge=1)
@@ -726,8 +728,14 @@ async def enqueue_generation(request: GenerateRequest) -> dict[str, Any]:
         if not first or first.get("value") in (None, ""):
             raise HTTPException(422, "Modo I2V exige o mapeamento 'first_frame' com uma imagem inicial.")
     if payload["modo"] == "omni" and payload["provider"] == "comfyui_local":
-        if not payload.get("audio_path"):
-            raise HTTPException(422, "Modo Omni exige audio_path para calcular duração e frames.")
+        has_prompt = bool((payload.get("prompt_usado") or payload.get("prompt_original") or "").strip())
+        has_refs = bool(payload.get("referencias"))
+        has_audio = bool(payload.get("audio_path"))
+        if not (has_prompt or has_refs or has_audio):
+            raise HTTPException(
+                422,
+                "Informe ao menos um prompt, uma referência visual ou um áudio para gerar no Modo Omni.",
+            )
     return await queue_manager.enqueue(payload)
 
 

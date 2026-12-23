@@ -68,6 +68,28 @@ def remove_empty_load_images(workflow: dict[str, Any]) -> None:
         workflow.pop(node_id, None)
 
 
+def remove_empty_load_audios(workflow: dict[str, Any]) -> None:
+    """Remove nós LoadAudio vazios e desconecta suas referências opcionais."""
+    empty_ids: set[str] = set()
+    for node_id, node in list(workflow.items()):
+        if not isinstance(node, dict) or node.get("class_type") != "LoadAudio":
+            continue
+        audio = (node.get("inputs") or {}).get("audio")
+        if audio is None or (isinstance(audio, str) and not audio.strip()):
+            empty_ids.add(str(node_id))
+    if not empty_ids:
+        return
+    for node in list(workflow.values()):
+        if not isinstance(node, dict):
+            continue
+        inputs = node.get("inputs") or {}
+        for input_name, value in list(inputs.items()):
+            if isinstance(value, list) and len(value) >= 2 and str(value[0]) in empty_ids:
+                inputs.pop(input_name, None)
+    for node_id in empty_ids:
+        workflow.pop(node_id, None)
+
+
 def _normalize_references(raw_refs: list[Any]) -> list[dict[str, Any]]:
     normalized: list[dict[str, Any]] = []
     for ref in raw_refs:
@@ -161,42 +183,64 @@ async def execute_generation(
         raise GenerationError("Modo I2V exige o mapeamento 'first_frame' com uma imagem inicial.", 422)
 
     if modo == "omni":
-        if not {"audio", "total_frames"}.issubset(bindings) or not audio_path_raw:
-            raise GenerationError(
-                "Modo Omni exige os mapeamentos 'audio' e 'total_frames', além de audio_path para calcular os frames.",
-                422,
-            )
         if not any(
             "ref2va" in str(node.get("class_type", "")).lower() or node.get("class_type") == "MiniMaxH3ReferenceToVideo"
             for node in workflow.values()
             if isinstance(node, dict)
         ):
             raise GenerationError("O workflow Omni precisa conter um nó Ref2VA.", 422)
-        audio = _resolve_stored_path(str(audio_path_raw))
-        try:
-            estimate = frame_count(await audio_duration(audio), fps, breathing_room, get_max_frames())
-        except ValueError as exc:
-            raise GenerationError(str(exc), 422) from exc
-        bindings["audio"]["value"] = bindings["audio"].get("value") or audio.name
-        bindings["total_frames"]["value"] = estimate["total_frames"]
 
-        active_slots = {str(ref.get("slot", "")) for ref in refs}
-        ref_nodes = [
-            node
-            for node in workflow.values()
-            if isinstance(node, dict) and node.get("class_type") == "MiniMaxH3ReferenceToVideo"
-        ]
-        for ref_node in ref_nodes:
-            inputs = ref_node.setdefault("inputs", {})
-            for index in range(9):
-                slot = f"@image{index + 1}"
-                input_name = f"ref_images.ref_image_{index}"
-                if slot not in active_slots:
-                    link = inputs.pop(input_name, None)
-                    if isinstance(link, list) and link and str(link[0]) in workflow:
-                        candidate = workflow[str(link[0])]
-                        if isinstance(candidate, dict) and candidate.get("class_type") == "LoadImage":
-                            workflow.pop(str(link[0]), None)
+        prompt_text = str(payload.get("prompt_usado") or payload.get("prompt_original") or "").strip()
+        if not (prompt_text or refs or audio_path_raw):
+            raise GenerationError("Informe um prompt, uma referência visual ou um áudio para gerar no Modo Omni.", 422)
+
+        if audio_path_raw:
+            audio = _resolve_stored_path(str(audio_path_raw))
+            try:
+                estimate = frame_count(await audio_duration(audio), fps, breathing_room, get_max_frames())
+            except ValueError as exc:
+                raise GenerationError(str(exc), 422) from exc
+            if "audio" in bindings:
+                bindings["audio"]["value"] = bindings["audio"].get("value") or audio.name
+        else:
+            bindings.pop("audio", None)
+
+        use_audio_duration = bool(payload.get("usar_duracao_audio", True))
+        if estimate is not None and use_audio_duration:
+            target_frames = int(estimate["total_frames"])
+        else:
+            duracao_manual = payload.get("duracao_s")
+            raw_total = bindings.get("total_frames", {}).get("value")
+            if duracao_manual is not None:
+                try:
+                    duracao_val = float(duracao_manual)
+                    if duracao_val <= 0:
+                        raise ValueError("A duração precisa ser maior que zero.")
+                    raw_frames = round(fps * duracao_val) + 1
+                except (TypeError, ValueError) as exc:
+                    raise GenerationError(str(exc), 422) from exc
+            elif raw_total not in (None, "") and not isinstance(raw_total, bool):
+                try:
+                    raw_frames = int(raw_total)
+                except (TypeError, ValueError) as exc:
+                    raise GenerationError("A quantidade de frames precisa ser um inteiro positivo.", 422) from exc
+            else:
+                raw_frames = round(fps * 5.0) + 1
+
+            try:
+                target_frames = align_h3_frames(raw_frames)
+            except ValueError as exc:
+                raise GenerationError(str(exc), 422) from exc
+            max_frames = get_max_frames()
+            if raw_frames > max_frames or target_frames > max_frames:
+                raise GenerationError(
+                    f"Duração solicitada resultou em {raw_frames} frames (alinhado: {target_frames}), "
+                    f"acima do limite seguro de {max_frames}. Reduza a duração.",
+                    422,
+                )
+
+        if "total_frames" in bindings:
+            bindings["total_frames"]["value"] = target_frames
     elif modo in {"i2v", "t2v"} and "total_frames" in bindings:
         requested_frames = bindings["total_frames"].get("value")
         if isinstance(requested_frames, bool):
@@ -206,6 +250,12 @@ async def execute_generation(
             bindings["total_frames"]["value"] = align_h3_frames(requested_frames)
         except (TypeError, ValueError) as exc:
             raise GenerationError(str(exc), 422) from exc
+
+    # Descarta bindings opcionais vazios para que nós LoadImage/LoadAudio sejam podados de forma limpa.
+    optional_keys = {"audio", "last_frame", *(f"image{i}" for i in range(1, 10))}
+    for key in list(bindings.keys()):
+        if key in optional_keys and bindings[key].get("value") in (None, ""):
+            bindings.pop(key, None)
 
     profile_map = {
         "i2v": "h3_i2v",
@@ -217,6 +267,7 @@ async def execute_generation(
         comfy.apply_bindings(workflow, bindings)
         if modo != "image":
             remove_empty_load_images(workflow)
+            remove_empty_load_audios(workflow)
         info = await comfy.object_info()
         comfy.validate_workflow(workflow, info)
 

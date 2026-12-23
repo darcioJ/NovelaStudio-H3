@@ -24,7 +24,7 @@ import SettingsView from './components/SettingsView'
 import TimelineQueueDock from './components/TimelineQueueDock'
 import TopBar from './components/TopBar'
 import { OptimizationModal, WorkflowModal } from './components/WorkflowModals'
-import { errorMessage, extractVram, formatSeconds, referencePreview, resolutionDimensions } from './components/formatters'
+import { errorMessage, estimateManualFrames, extractVram, formatSeconds, referencePreview, resolutionDimensions } from './components/formatters'
 import { useQueueSocket } from './hooks/useQueueSocket'
 import { api, mediaUrl } from './services/api'
 import type {
@@ -119,6 +119,7 @@ export default function App() {
   const [audioComfyName, setAudioComfyName] = useState('')
   const [audioCalc, setAudioCalc] = useState<CalculoFrames | null>(null)
   const [audioBusy, setAudioBusy] = useState(false)
+  const [useAudioDuration, setUseAudioDuration] = useState(true)
   const [elevenMode, setElevenMode] = useState<'tts' | 'sts'>('tts')
   const [ttsText, setTtsText] = useState('')
   const [selectedVoiceCharacter, setSelectedVoiceCharacter] = useState('')
@@ -357,6 +358,7 @@ export default function App() {
       setAudioPath(result.arquivo_local)
       setAudioComfyName(result.nome_comfyui)
       setAudioCalc(calculated)
+      setUseAudioDuration(true)
       notify('Áudio carregado e duração calculada.')
     } catch (error) {
       notify(errorMessage(error))
@@ -387,6 +389,7 @@ export default function App() {
       setAudioPath(result.arquivo_local)
       setAudioCalc(result.metadados)
       setAudioComfyName(result.nome_comfyui)
+      setUseAudioDuration(true)
       notify(`Áudio ElevenLabs (${elevenMode.toUpperCase()}) pronto e frames calculados.`)
     } catch (error) {
       notify(errorMessage(error))
@@ -427,6 +430,22 @@ export default function App() {
     }
   }
 
+  function clearAudio() {
+    setAudioPath('')
+    setAudioComfyName('')
+    setAudioCalc(null)
+    setUseAudioDuration(true)
+    notify('Áudio removido. O vídeo usará o slider de duração e som nativo do H3.')
+  }
+
+  function insertTagIntoPrompt(tag: string) {
+    setPrompt((value) => {
+      if (value.includes(tag)) return value
+      const trimmed = value.trimEnd()
+      return trimmed ? `${trimmed} ${tag}` : tag
+    })
+  }
+
   function bindingsFor(
     mode: ModoWorkflow,
     seedValue: number,
@@ -436,12 +455,14 @@ export default function App() {
   ) {
     const current = workflows[mode]
     const [width, height] = resolutionDimensions(resolucao, aspectRatio)
+    const omniFrames =
+      audioFrames && useAudioDuration ? audioFrames.total_frames : estimateManualFrames(duracao, defaultFps)
     const values: Record<string, unknown> = {
       prompt: promptValue,
       first_frame: firstFrame,
       last_frame: lastFrame || undefined,
-      audio: audioComfyName,
-      total_frames: mode === 'omni' ? audioFrames?.total_frames : Math.round(defaultFps * duracao) + 1,
+      audio: audioPath ? audioComfyName : undefined,
+      total_frames: mode === 'omni' ? omniFrames : estimateManualFrames(duracao, defaultFps),
       seed: seedValue,
       fps: defaultFps,
       width,
@@ -455,7 +476,7 @@ export default function App() {
     })
     const mapped: Record<string, { node_id: string; input_name: string; value: unknown }> = {}
     Object.entries(current.bindings).forEach(([key, target]) => {
-      if (values[key] !== undefined && values[key] !== null) {
+      if (values[key] !== undefined && values[key] !== null && values[key] !== '') {
         mapped[key] = { ...target, value: values[key] }
       }
     })
@@ -497,12 +518,8 @@ export default function App() {
       return
     }
     if (mode === 'omni' && effectiveProvider === 'comfyui_local') {
-      if (!refs.length) {
-        notify('Selecione ao menos uma referência visual para o Modo Omni.')
-        return
-      }
-      if (!audioPath || !audioCalc) {
-        notify('Envie ou gere um áudio antes de enfileirar no Modo Omni.')
+      if (!effectivePrompt.trim() && refs.length === 0 && !audioPath) {
+        notify('Informe ao menos um prompt, uma referência visual ou um áudio para gerar no Modo Omni.')
         return
       }
     }
@@ -520,6 +537,8 @@ export default function App() {
       prompt_original: mode === 'image' ? imagePrompt : prompt,
       prompt_usado: effectivePrompt,
       fps: defaultFps,
+      duracao_s: duracao,
+      usar_duracao_audio: Boolean(audioPath && useAudioDuration),
       margem_respiro_s: breathingRoom,
       resolucao,
       aspect_ratio: aspectRatio,
@@ -755,12 +774,49 @@ export default function App() {
 
   const moodRef = chosenRefs[0]
   const moodboardImage = moodRef ? referencePreview(moodRef, cast, locations) : ''
+  const unifiedOmniSlots = (() => {
+    type UnifiedSlot = {
+      slot: number
+      source: 'upload' | 'library'
+      previewUrl: string
+      label: string
+      ref?: ReferenciaEscolhida
+    }
+    const slots: Record<number, UnifiedSlot> = {}
+    Object.values(omniUploads).forEach((upload) => {
+      slots[upload.slot] = { slot: upload.slot, source: 'upload', previewUrl: upload.previewUrl, label: upload.nome }
+    })
+    let next = 1
+    chosenRefs.forEach((ref) => {
+      while (slots[next] && next <= 9) next += 1
+      if (next <= 9) {
+        const entityList = ref.tipo === 'elenco' ? cast : locations
+        const entity = entityList.find((item) => item.id === ref.id)
+        slots[next] = {
+          slot: next,
+          source: 'library',
+          previewUrl: referencePreview(ref, cast, locations),
+          label: entity?.nome || 'Referência',
+          ref,
+        }
+        next += 1
+      }
+    })
+    return slots
+  })()
+  const totalOmniRefs = Object.keys(unifiedOmniSlots).length
+  const effectiveManualFrames = estimateManualFrames(duracao, defaultFps)
+  const omniUsingAudio = aba === 'omni' && Boolean(audioPath && audioCalc && useAudioDuration)
+  const effectiveFramesLabel = omniUsingAudio && audioCalc
+    ? `Auto (áudio): ${formatSeconds(audioCalc.segundos_totais)} · ${audioCalc.total_frames} frames`
+    : `${duracao.toFixed(1)}s · ${effectiveManualFrames} frames`
   const stageImage =
     aba === 'omni'
-      ? Object.values(omniUploads)[0]?.previewUrl || moodboardImage
+      ? unifiedOmniSlots[1]?.previewUrl || Object.values(unifiedOmniSlots)[0]?.previewUrl || moodboardImage
       : activeFrame === 'last'
         ? lastFramePreview
         : firstFramePreview
+  const omniHasAnyInput = Boolean(prompt.trim() || totalOmniRefs > 0 || audioPath)
 
   return (
     <div className="vidra-shell">
@@ -896,39 +952,59 @@ export default function App() {
               <div className="omni-slots-panel">
                 <div className="omni-slots-title">
                   <div>
-                    <span className="eyebrow">MAPA DE REFERÊNCIAS</span>
+                    <span className="eyebrow">MAPA DE REFERÊNCIAS · OPCIONAL</span>
                     <b>
-                      Slots Omni <span>{Object.keys(omniUploads).length + chosenRefs.length}/9</span>
+                      Slots Omni <span>{totalOmniRefs}/9</span>
                     </b>
                   </div>
-                  <span>Solte PNG · JPG · WebP em um slot</span>
+                  <span>Solte PNG · JPG · WebP ou clique no Elenco</span>
                 </div>
                 <div className="omni-slot-grid">
                   {Array.from({ length: 9 }, (_, index) => {
                     const slot = index + 1
-                    const upload = omniUploads[slot]
+                    const item = unifiedOmniSlots[slot]
                     return (
                       <DropSurface
                         key={slot}
-                        className={`omni-slot ${upload ? 'slot-filled' : ''}`}
+                        className={`omni-slot ${item ? 'slot-filled' : ''}`}
                         accept="image/png,image/jpeg,image/webp"
                         onFile={(file) => void uploadOmniReference(file, slot)}
                       >
-                        {upload ? (
+                        {item ? (
                           <>
-                            <img src={upload.previewUrl} alt={upload.nome} />
-                            <span className="slot-label">@image{slot}</span>
+                            {item.previewUrl ? (
+                              <img src={item.previewUrl} alt={item.label} />
+                            ) : (
+                              <UsersPlaceholder name={item.label} />
+                            )}
                             <button
+                              type="button"
+                              className="slot-insert-tag"
+                              title={`Inserir @image${slot} no prompt (${item.label})`}
+                              onClick={(event) => {
+                                event.stopPropagation()
+                                insertTagIntoPrompt(`@image${slot}`)
+                                notify(`@image${slot} inserido no prompt.`)
+                              }}
+                            >
+                              + @image{slot}
+                            </button>
+                            <button
+                              type="button"
                               className="slot-remove"
                               title={`Remover @image${slot}`}
                               onClick={(event) => {
                                 event.stopPropagation()
-                                setOmniUploads((current) => {
-                                  const next = { ...current }
-                                  if (next[slot]?.isBlob) revokeBlob(next[slot].previewUrl)
-                                  delete next[slot]
-                                  return next
-                                })
+                                if (item.source === 'upload') {
+                                  setOmniUploads((current) => {
+                                    const next = { ...current }
+                                    if (next[slot]?.isBlob) revokeBlob(next[slot].previewUrl)
+                                    delete next[slot]
+                                    return next
+                                  })
+                                } else if (item.ref) {
+                                  toggleRef(item.ref)
+                                }
                               }}
                             >
                               <X size={12} />
@@ -953,14 +1029,16 @@ export default function App() {
                   <AudioLines size={16} />
                 </div>
                 <div>
-                  <b>{audioCalc ? 'Áudio pronto para sincronizar' : 'Áudio ainda não adicionado'}</b>
+                  <b>{audioCalc ? 'Áudio anexado para lip-sync' : 'Sem áudio externo (som nativo)'}</b>
                   <span>
                     {audioCalc
-                      ? `${formatSeconds(audioCalc.duracao_audio_s)} + ${audioCalc.margem_respiro_s.toFixed(1)}s respiro · ${audioCalc.total_frames} frames`
-                      : 'Envie ou gere uma fala no painel Diretor IA.'}
+                      ? useAudioDuration
+                        ? `${formatSeconds(audioCalc.duracao_audio_s)} + ${audioCalc.margem_respiro_s.toFixed(1)}s respiro · ${audioCalc.total_frames} frames`
+                        : `${formatSeconds(audioCalc.duracao_audio_s)} anexado · usando slider manual (${duracao.toFixed(1)}s)`
+                      : `Opcional — o vídeo será gerado com ${duracao.toFixed(1)}s (${effectiveManualFrames} frames).`}
                   </span>
                 </div>
-                <span className="audio-strip-state">{audioCalc ? 'WAV / MP3' : 'AGUARDANDO'}</span>
+                <span className="audio-strip-state">{audioCalc ? 'WAV / MP3' : 'OPCIONAL'}</span>
               </div>
             )}
           </section>
@@ -1014,8 +1092,54 @@ export default function App() {
               <div className="quick-pills">
                 <button onClick={() => setAspectRatio('16:9')}>16:9</button>
                 <button onClick={() => setResolucao('720p')}>720p</button>
-                <button onClick={() => setDuracao(5)}>5s</button>
                 <button onClick={() => setMovimento('baixo')}>Movimento baixo</button>
+                <button onClick={() => setMovimento('fixo/guan')}>Câmera fixa</button>
+              </div>
+
+              <div className="duration-slider-card">
+                <div className="duration-slider-head">
+                  <span>Duração</span>
+                  <span className="duration-pill">{effectiveFramesLabel}</span>
+                </div>
+                <input
+                  type="range"
+                  className="duration-range"
+                  min={1}
+                  max={10}
+                  step={0.5}
+                  value={duracao}
+                  style={{ '--slider-pct': `${((duracao - 1) / 9) * 100}%` } as React.CSSProperties}
+                  aria-label="Duração em segundos"
+                  onChange={(event) => {
+                    setDuracao(Number(event.target.value))
+                    if (aba === 'omni' && useAudioDuration) setUseAudioDuration(false)
+                  }}
+                />
+                <div className="duration-presets">
+                  {[3, 5, 8, 10].map((sec) => (
+                    <button
+                      key={sec}
+                      type="button"
+                      className={duracao === sec && !omniUsingAudio ? 'active' : ''}
+                      onClick={() => {
+                        setDuracao(sec)
+                        if (aba === 'omni' && useAudioDuration) setUseAudioDuration(false)
+                      }}
+                    >
+                      {sec}s
+                    </button>
+                  ))}
+                </div>
+                {aba === 'omni' && audioPath && audioCalc && (
+                  <label className="check-label" style={{ marginTop: 8 }}>
+                    <input
+                      type="checkbox"
+                      checked={useAudioDuration}
+                      onChange={(event) => setUseAudioDuration(event.target.checked)}
+                    />
+                    Ajustar duração automaticamente ao áudio
+                  </label>
+                )}
               </div>
 
               {aba === 'omni' && (
@@ -1023,15 +1147,17 @@ export default function App() {
                   <div className="assistant-section-title">
                     <div>
                       <span className="eyebrow">FAIXA DE ÁUDIO</span>
-                      <b>Voz e lip-sync</b>
+                      <b>
+                        Áudio de referência <span className="optional-badge">OPCIONAL</span>
+                      </b>
                     </div>
-                    {audioCalc && (
-                      <span className="duration-chip">
-                        <AudioLines size={13} />
-                        {formatSeconds(audioCalc.duracao_audio_s)}
-                      </span>
+                    {audioPath && (
+                      <button type="button" className="audio-clear-btn" onClick={clearAudio} title="Remover áudio">
+                        <X size={12} /> Remover
+                      </button>
                     )}
                   </div>
+                  <p className="audio-optional-hint">Opcional — sem áudio, o MiniMax H3 gera o som nativamente.</p>
 
                   <DropSurface className="audio-drop" accept=".wav,.mp3,audio/wav,audio/mpeg" onFile={(file) => void uploadAudio(file)}>
                     <div className="audio-drop-icon">
@@ -1096,21 +1222,23 @@ export default function App() {
                     </div>
                   )}
 
-                  <label className="select-field" style={{ marginTop: 8 }}>
-                    <span>Margem de respiro dramático (segundos)</span>
-                    <input
-                      type="number"
-                      min={0}
-                      max={4}
-                      step={0.1}
-                      value={breathingRoom}
-                      onChange={(event) => {
-                        const value = Math.max(0, Math.min(4, Number(event.target.value) || 0))
-                        setBreathingRoom(value)
-                        if (audioPath) void recalculateFrames(audioPath, value)
-                      }}
-                    />
-                  </label>
+                  {audioPath && (
+                    <label className="select-field" style={{ marginTop: 8 }}>
+                      <span>Margem de respiro dramático (segundos)</span>
+                      <input
+                        type="number"
+                        min={0}
+                        max={4}
+                        step={0.1}
+                        value={breathingRoom}
+                        onChange={(event) => {
+                          const value = Math.max(0, Math.min(4, Number(event.target.value) || 0))
+                          setBreathingRoom(value)
+                          if (audioPath) void recalculateFrames(audioPath, value)
+                        }}
+                      />
+                    </label>
+                  )}
 
                   {audioCalc && (
                     <div className="audio-metrics">
@@ -1132,14 +1260,6 @@ export default function App() {
               )}
 
               <div className="generation-controls">
-                {aba === 'i2v' && (
-                  <FieldSelect
-                    label="Duração"
-                    value={String(duracao)}
-                    onChange={(value) => setDuracao(Number(value))}
-                    options={['3', '5', '10'].map((value) => [value, `${value} segundos`])}
-                  />
-                )}
                 <FieldSelect label="Resolução" value={resolucao} onChange={setResolucao} options={['480p', '720p', '1080p'].map((v) => [v, v])} />
                 <FieldSelect
                   label="Movimento"
@@ -1169,7 +1289,8 @@ export default function App() {
                 onClick={() => void enqueue(aba === 'omni' ? 'omni' : 'i2v')}
                 disabled={
                   (provider === 'comfyui_local' && !online) ||
-                  (aba === 'omni' && provider === 'comfyui_local' && (!audioPath || (!chosenRefs.length && !Object.keys(omniUploads).length)))
+                  (aba === 'omni' && provider === 'comfyui_local' && !omniHasAnyInput) ||
+                  (aba === 'i2v' && provider === 'comfyui_local' && !firstFrame)
                 }
               >
                 <span>{pendingCount ? <LoaderCircle className="spin" size={17} /> : <Sparkles size={17} />}</span>
@@ -1213,8 +1334,8 @@ export default function App() {
                 onAnchors={setIncludeAnchors}
               />
               <div className="moodboard-footer">
-                <span>{chosenRefs.length + (aba === 'omni' ? Object.keys(omniUploads).length : 0)} selecionada(s)</span>
-                <span>máx. 9 · @image1–@image9</span>
+                <span>{totalOmniRefs} selecionada(s)</span>
+                <span>0–9 · @image1–@image9</span>
               </div>
             </section>
           </aside>
@@ -1373,7 +1494,7 @@ export default function App() {
         cena={cena}
         aspectRatio={aspectRatio}
         resolucao={resolucao}
-        duracaoLabel={aba === 'omni' && audioCalc ? formatSeconds(audioCalc.duracao_audio_s) : `${duracao}s`}
+        duracaoLabel={omniUsingAudio && audioCalc ? formatSeconds(audioCalc.segundos_totais) : `${duracao.toFixed(1)}s`}
         movimento={movimento}
         muted={muted}
         wsOnline={wsOnline}
@@ -1428,5 +1549,13 @@ export default function App() {
         </div>
       )}
     </div>
+  )
+}
+
+function UsersPlaceholder({ name }: { name: string }) {
+  return (
+    <span className="slot-text-placeholder" title={name}>
+      {name.slice(0, 6)}
+    </span>
   )
 }

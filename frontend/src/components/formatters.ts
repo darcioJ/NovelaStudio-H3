@@ -45,6 +45,15 @@ export function extractVram(health: HealthResponse | null): VramInfo | null {
   }
 }
 
+export function alignH3Frames(frames: number): number {
+  if (frames < 1) return 5
+  return 5 + 17 * Math.max(0, Math.floor((frames - 5 + 16) / 17))
+}
+
+export function estimateManualFrames(seconds: number, fps = 24): number {
+  return alignH3Frames(Math.round(fps * Math.max(0.5, seconds)) + 1)
+}
+
 export function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : 'Algo deu errado. Tente novamente.'
 }

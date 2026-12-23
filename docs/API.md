@@ -16,7 +16,7 @@ O FastAPI publica o schema interativo em `/docs` e `/openapi.json`. Todas as rot
 | Método e rota | Descrição |
 | --- | --- |
 | `GET /api/queue` | Lista jobs persistidos da fila (pendente, executando, concluído, erro, cancelado) |
-| `POST /api/queue` | Enfileira take/frame de forma assíncrona (`202 Accepted`) para execução sequencial (1 por vez) |
+| `POST /api/queue` | Enfileira take/frame de forma assíncrona (`202 Accepted`) para execução sequencial (1 por vez). No Omni, áudio (`audio_path`) e referências (`@image1`..`@image9`) são opcionais; aceita `duracao_s` e `usar_duracao_audio` |
 | `POST /api/queue/{job_id}/cancel` | Cancela job pendente ou interrompe o job ativo no ComfyUI |
 | `POST /api/generate` | Execução síncrona (compatibilidade) |
 | `WS /ws/queue` | Eventos ao vivo (`conexao`, `job`, `progresso`) |
