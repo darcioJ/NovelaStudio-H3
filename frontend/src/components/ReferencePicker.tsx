@@ -2,7 +2,7 @@ import { mediaUrl } from "../services/api";
 
 import { Film, Layers3, Plus, Users } from "lucide-react";
 import { useState } from "react";
-import type { Angulo, Entidade, ReferenciaAlocada, ReferenciaEscolhida } from "../types";
+import type { Angulo, Ativo, Entidade, ReferenciaAlocada, ReferenciaEscolhida } from "../types";
 
 const angles: Angulo[] = ["close", "frente", "perfil", "costas"];
 const angleLabels: Record<Angulo, string> = { close: "Close", frente: "Frente", perfil: "Perfil", costas: "Costas" };
@@ -16,6 +16,9 @@ export function ReferencePicker({
   allocated,
   includeAnchors,
   onAnchors,
+  assets = [],
+  showAllocation = true,
+  showAnchors = true,
 }: {
   cast: Entidade[];
   locations: Entidade[];
@@ -25,6 +28,9 @@ export function ReferencePicker({
   allocated: ReferenciaAlocada[];
   includeAnchors: boolean;
   onAnchors: (value: boolean) => void;
+  assets?: Ativo[];
+  showAllocation?: boolean;
+  showAnchors?: boolean;
 }) {
   return (
     <div className="reference-section">
@@ -36,9 +42,7 @@ export function ReferencePicker({
             <span className="ref-counter">{selected.length}/9</span>
           </h3>
         </div>
-        <button className="button button-quiet compact" onClick={onAllocate}>
-          <Layers3 size={14} /> Alocar @image
-        </button>
+        {showAllocation && <button className="button button-quiet compact" onClick={onAllocate}><Layers3 size={14} /> Alocar @image</button>}
       </div>
       <div className="reference-scroll">
         {cast.map((entity) => (
@@ -57,7 +61,10 @@ export function ReferencePicker({
             onToggle={onToggle}
           />
         ))}
-        {!cast.length && !locations.length && (
+        {assets.filter((asset) => asset.tipo === 'imagem').map((asset) => (
+          <ReferenceAssetCard key={asset.id} asset={asset} selected={selected} onToggle={onToggle} />
+        ))}
+        {!cast.length && !locations.length && !assets.some((asset) => asset.tipo === 'imagem') && (
           <div className="reference-empty">
             <Users size={17} /> Cadastre elenco ou locações para montar
             referências.
@@ -65,14 +72,14 @@ export function ReferencePicker({
         )}
       </div>
       <div className="reference-bottom">
-        <label className="check-label">
+        {showAnchors && <label className="check-label">
           <input
             type="checkbox"
             checked={includeAnchors}
             onChange={(event) => onAnchors(event.target.checked)}
           />{" "}
           Inserir prompts-âncora no texto
-        </label>
+        </label>}
         {allocated.length > 0 && (
           <div className="allocated-slots">
             {allocated.map((ref) => (
@@ -86,6 +93,17 @@ export function ReferencePicker({
       </div>
     </div>
   );
+}
+
+function ReferenceAssetCard({ asset, selected, onToggle }: { asset: Ativo; selected: ReferenciaEscolhida[]; onToggle: (ref: ReferenciaEscolhida) => void }) {
+  const active = selected.some((item) => item.tipo === 'ativo' && item.id === asset.id)
+  return <div className={`reference-card ${active ? 'chosen' : ''}`} draggable onDragStart={(event) => { event.dataTransfer.effectAllowed = 'copy'; event.dataTransfer.setData('application/x-novela-ref', JSON.stringify({ tipo: 'ativo', id: asset.id })) }}>
+    <button className="reference-photo" onClick={() => onToggle({ tipo: 'ativo', id: asset.id })}>
+      <div className="entity-thumb" style={{ backgroundImage: `url("${mediaUrl(asset.relative_path)}")` }} />
+      <span className="slot-badge">{active ? selected.findIndex((item) => item.tipo === 'ativo' && item.id === asset.id) + 1 : <Plus size={11} />}</span>
+    </button>
+    <div className="reference-info"><b>{asset.nome}</b><small>Imagem salva</small></div>
+  </div>
 }
 
 export function ReferenceCharacter({

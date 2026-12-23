@@ -52,7 +52,7 @@ export default function TopBar({ aba, onNavigate, capitulo, cena, onCapituloChan
           Imagem
         </NavPill>
         <NavPill active={aba === 'biblioteca'} onClick={() => onNavigate('biblioteca')} icon={<Users size={15} />}>
-          Elenco & Locações
+          Biblioteca
         </NavPill>
         <NavPill active={aba === 'configuracoes'} onClick={() => onNavigate('configuracoes')} icon={<Settings2 size={15} />}>
           Configurações

@@ -1,6 +1,7 @@
 import { Film, LoaderCircle, Mic2, Pencil, Plus, ShieldCheck, Trash2, Users, X } from 'lucide-react'
+import { useState } from 'react'
 import { mediaUrl } from '../services/api'
-import type { Angulo, Entidade } from '../types'
+import type { Angulo, Ativo, Entidade } from '../types'
 
 const angles: Angulo[] = ['close', 'frente', 'perfil', 'costas']
 const angleLabels: Record<Angulo, string> = { close: 'Close', frente: 'Frente', perfil: 'Perfil', costas: 'Costas' }
@@ -9,6 +10,7 @@ type Props = {
   count: number
   cast: Entidade[]
   locations: Entidade[]
+  assets: Ativo[]
   kind: 'character' | 'location'
   setKind: (kind: 'character' | 'location') => void
   editing: Entidade | null
@@ -27,12 +29,15 @@ type Props = {
   onDeleteAngle: (id: string, angle: Angulo) => void
   onUploadPlace: (id: string, file?: File) => void
   onDeletePlacePhoto: (id: string, index: number) => void
+  onUploadAsset: (file: File) => void
+  onDeleteAsset: (id: string) => void
 }
 
 export default function CastLibraryView({
   count,
   cast,
   locations,
+  assets,
   kind,
   setKind,
   editing,
@@ -51,8 +56,37 @@ export default function CastLibraryView({
   onDeleteAngle,
   onUploadPlace,
   onDeletePlacePhoto,
+  onUploadAsset,
+  onDeleteAsset,
 }: Props) {
+  const [showAssets, setShowAssets] = useState(false)
   const items = kind === 'character' ? cast : locations
+  if (showAssets) {
+    return (
+      <main className="secondary-workspace">
+        <div className="workspace-heading glass-heading">
+          <div><p className="eyebrow">ACERVO PERSISTENTE</p><h1>Biblioteca de Ativos</h1></div>
+          <span className="library-count">{assets.length} arquivo(s) guardado(s)</span>
+        </div>
+        <section className="assets-library panel-surface">
+          <div className="assets-library-head">
+            <div><h2>Imagens, áudios e vídeos</h2><p>Os arquivos ficam em Ativos/ e Áudios/ dentro do armazenamento do projeto.</p></div>
+            <label className="button button-primary asset-upload-button"><Plus size={15} /> Adicionar arquivos
+              <input type="file" multiple accept="image/png,image/jpeg,image/webp,audio/wav,audio/mpeg,video/mp4,video/quicktime" onChange={(event) => { Array.from(event.target.files || []).forEach(onUploadAsset); event.target.value = '' }} />
+            </label>
+          </div>
+          <div className="asset-kind-tabs"><button onClick={() => setShowAssets(false)}>← Elenco & Locações</button><span>Imagens · Áudios · Vídeos</span></div>
+          <div className="asset-library-grid">
+            {assets.map((asset) => <article className="asset-library-card" key={asset.id}>
+              {asset.tipo === 'imagem' ? <img src={mediaUrl(asset.relative_path)} alt={asset.nome} /> : asset.tipo === 'video' ? <video src={mediaUrl(asset.relative_path)} controls preload="metadata" /> : <div className="asset-audio-preview"><span>ÁUDIO</span><audio src={mediaUrl(asset.relative_path)} controls preload="metadata" /></div>}
+              <div className="asset-library-card-foot"><div><b>{asset.nome}</b><small>{asset.tipo} · {(asset.tamanho_bytes / 1024 / 1024).toFixed(1)} MB</small></div><button className="icon-button tiny danger-hover" title={`Remover ${asset.nome}`} onClick={() => onDeleteAsset(asset.id)}><X size={13} /></button></div>
+            </article>)}
+            {!assets.length && <div className="library-empty"><div><Plus size={20} /></div><b>Nenhum ativo ainda</b><span>Adicione referências visuais, áudios e vídeos para reutilizar nas cenas.</span></div>}
+          </div>
+        </section>
+      </main>
+    )
+  }
   return (
     <main className="secondary-workspace">
       <div className="workspace-heading glass-heading">
@@ -66,6 +100,7 @@ export default function CastLibraryView({
       <section className="library-layout">
         <div className="library-main">
           <div className="library-switch">
+            <button className="library-assets-tab" onClick={() => setShowAssets(true)}>Ativos <span>{assets.length}</span></button>
             <button
               className={kind === 'character' ? 'active' : ''}
               onClick={() => {

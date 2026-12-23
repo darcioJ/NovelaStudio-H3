@@ -1,6 +1,6 @@
 export type Aba = 'i2v' | 'omni' | 'diretor' | 'imagem' | 'biblioteca' | 'configuracoes'
 export type Angulo = 'close' | 'frente' | 'perfil' | 'costas'
-export type TipoReferencia = 'elenco' | 'locacao'
+export type TipoReferencia = 'elenco' | 'locacao' | 'ativo'
 export type ModoWorkflow = 'i2v' | 'omni' | 't2v' | 'image'
 export type ProvedorVideo = 'comfyui_local' | 'wan3' | 'kling'
 
@@ -11,6 +11,18 @@ export interface Entidade {
   prompt_ancora_en: string
   fotos: Record<string, string> | string[]
   elevenlabs_voice_id?: string | null
+}
+
+export interface Ativo {
+  id: string
+  nome: string
+  tipo: 'imagem' | 'audio' | 'video'
+  relative_path: string
+  mime_type: string
+  tamanho_bytes: number
+  comfy_name?: string | null
+  descricao: string
+  criado_em: string
 }
 
 export interface ReferenciaEscolhida {

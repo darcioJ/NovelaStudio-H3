@@ -92,6 +92,17 @@ def initialize() -> None:
                     criado_em TEXT NOT NULL,
                     atualizado_em TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS assets (
+                    id TEXT PRIMARY KEY,
+                    nome TEXT NOT NULL,
+                    tipo TEXT NOT NULL,
+                    relative_path TEXT NOT NULL,
+                    mime_type TEXT NOT NULL,
+                    tamanho_bytes INTEGER NOT NULL,
+                    comfy_name TEXT,
+                    descricao TEXT NOT NULL DEFAULT '',
+                    criado_em TEXT NOT NULL
+                );
                 CREATE TABLE IF NOT EXISTS takes (
                     id TEXT PRIMARY KEY,
                     capitulo INTEGER NOT NULL,
@@ -164,6 +175,59 @@ def get_entity(kind: str, entity_id: str) -> dict[str, Any] | None:
         return _decode_entity(
             conn.execute(f"SELECT * FROM {table} WHERE id=? OR slug=?", (entity_id, entity_id)).fetchone()
         )
+
+
+def list_assets() -> list[dict[str, Any]]:
+    with _lock, closing(_connect()) as conn:
+        rows = conn.execute("SELECT * FROM assets ORDER BY criado_em DESC, nome COLLATE NOCASE").fetchall()
+        return [dict(row) for row in rows]
+
+
+def get_asset(asset_id: str) -> dict[str, Any] | None:
+    with _lock, closing(_connect()) as conn:
+        row = conn.execute("SELECT * FROM assets WHERE id=?", (asset_id,)).fetchone()
+        return dict(row) if row else None
+
+
+def save_asset(
+    nome: str,
+    tipo: str,
+    relative_path: str,
+    mime_type: str,
+    tamanho_bytes: int,
+    comfy_name: str | None = None,
+    descricao: str = "",
+) -> dict[str, Any]:
+    asset_id = str(uuid4())
+    created = now_iso()
+    with _lock:
+        with closing(_connect()) as conn:
+            conn.execute(
+                "INSERT INTO assets(id,nome,tipo,relative_path,mime_type,tamanho_bytes,comfy_name,descricao,criado_em) VALUES(?,?,?,?,?,?,?,?,?)",
+                (asset_id, nome, tipo, relative_path, mime_type, tamanho_bytes, comfy_name, descricao, created),
+            )
+            conn.commit()
+        _backup()
+    return get_asset(asset_id) or {}
+
+
+def delete_asset(asset_id: str) -> bool:
+    storage = get_storage_root().resolve()
+    with _lock:
+        with closing(_connect()) as conn:
+            row = conn.execute("SELECT relative_path FROM assets WHERE id=?", (asset_id,)).fetchone()
+            if not row:
+                return False
+            candidate = (storage / row["relative_path"]).resolve()
+            try:
+                candidate.relative_to(storage)
+            except ValueError:
+                return False
+            conn.execute("DELETE FROM assets WHERE id=?", (asset_id,))
+            conn.commit()
+        candidate.unlink(missing_ok=True)
+        _backup()
+        return True
 
 
 def _slug(value: str) -> str:
@@ -399,6 +463,15 @@ def save_image_frame(capitulo: int, cena: int, image_source: Path, metadata: dic
         "criado_em": now_iso(),
         **metadata,
     }
+    asset = save_asset(
+        nome=f"Frame Cap {capitulo:02d} Cena {cena:02d} {frame_id[:8]}",
+        tipo="imagem",
+        relative_path=record["relative_path"],
+        mime_type={".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp"}.get(ext, "image/png"),
+        tamanho_bytes=dest.stat().st_size,
+        descricao="Frame gerado no Image Studio",
+    )
+    record["asset_id"] = asset.get("id")
     write_atomic(dest.with_suffix(".json"), json.dumps(record, ensure_ascii=False, indent=2).encode("utf-8"))
     return record
 

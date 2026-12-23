@@ -1,7 +1,11 @@
 import { mediaUrl } from '../services/api'
-import type { Entidade, HealthResponse, ReferenciaEscolhida, VramInfo } from '../types'
+import type { Ativo, Entidade, HealthResponse, ReferenciaEscolhida, VramInfo } from '../types'
 
-export function referencePreview(reference: ReferenciaEscolhida, cast: Entidade[], locations: Entidade[]): string {
+export function referencePreview(reference: ReferenciaEscolhida, cast: Entidade[], locations: Entidade[], assets: Ativo[] = []): string {
+  if (reference.tipo === 'ativo') {
+    const asset = assets.find((item) => item.id === reference.id && item.tipo === 'imagem')
+    return asset ? mediaUrl(asset.relative_path) : ''
+  }
   if (reference.tipo === 'elenco') {
     const entity = cast.find((item) => item.id === reference.id)
     const photos = entity?.fotos as Record<string, string> | undefined

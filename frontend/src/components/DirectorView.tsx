@@ -1,6 +1,7 @@
 import { BookOpen, Film, LoaderCircle, Send, ShieldCheck, Sparkles } from 'lucide-react'
 import { SceneCard } from './TakeCards'
-import type { TakeRoteiro } from '../types'
+import { ReferencePicker } from './ReferencePicker'
+import type { Ativo, Entidade, ReferenciaEscolhida, TakeRoteiro } from '../types'
 
 type Props = {
   sceneDescription: string
@@ -15,6 +16,14 @@ type Props = {
   onPlanScene: () => void
   onSendBatch: () => void
   onEnqueueTake: (take: TakeRoteiro) => void
+  cast: Entidade[]
+  locations: Entidade[]
+  assets: Ativo[]
+  selectedReferences: ReferenciaEscolhida[]
+  onToggleReference: (ref: ReferenciaEscolhida) => void
+  selectedAudioAssetId: string
+  onSelectAudioAsset: (id: string) => void
+  audioDurationLabel: string
 }
 
 export default function DirectorView({
@@ -30,6 +39,14 @@ export default function DirectorView({
   onPlanScene,
   onSendBatch,
   onEnqueueTake,
+  cast,
+  locations,
+  assets,
+  selectedReferences,
+  onToggleReference,
+  selectedAudioAssetId,
+  onSelectAudioAsset,
+  audioDurationLabel,
 }: Props) {
   function moveTake(index: number, direction: -1 | 1) {
     setSceneTakes((items) => {
@@ -74,6 +91,30 @@ export default function DirectorView({
             placeholder="Uma estação vazia ao amanhecer. Alana espera por Samir. Quando ele chega, percebe que está ferido…"
             rows={8}
           />
+          <div className="director-reference-picker">
+            <div className="director-assets-heading"><div><span className="eyebrow">BIBLIOTECA DE ATIVOS</span><b>Referências desta cena · {selectedReferences.length}/9</b></div><span>Escolha imagens que o Gemini pode atribuir aos takes</span></div>
+            <ReferencePicker
+              cast={cast}
+              locations={locations}
+              assets={assets}
+              selected={selectedReferences}
+              onToggle={onToggleReference}
+              onAllocate={() => undefined}
+              allocated={[]}
+              includeAnchors={false}
+              onAnchors={() => undefined}
+              showAllocation={false}
+              showAnchors={false}
+            />
+          </div>
+          <label className="form-field director-audio-field">
+            <span>Áudio da biblioteca · opcional para takes Omni</span>
+            <select value={selectedAudioAssetId} onChange={(event) => onSelectAudioAsset(event.target.value)}>
+              <option value="">Sem áudio de referência</option>
+              {assets.filter((asset) => asset.tipo === 'audio').map((asset) => <option key={asset.id} value={asset.id}>{asset.nome}</option>)}
+            </select>
+            {audioDurationLabel && <small>Duração detectada: {audioDurationLabel}</small>}
+          </label>
           <div className="scene-options">
             <div className="scene-chip">
               <span>Elenco e locações</span>

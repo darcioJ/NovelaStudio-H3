@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 from pathlib import Path
 from typing import Any, Awaitable, Callable
 
@@ -264,6 +265,18 @@ async def execute_generation(
         "image": "image_flux",
     }
     try:
+        if modo in {"omni", "i2v"} and "prompt" in bindings:
+            prompt_binding = bindings["prompt"]
+            prompt_value = prompt_binding.get("value")
+            if isinstance(prompt_value, str):
+                if modo == "omni":
+                    prompt_binding["value"] = re.sub(r"@image([1-9])\b", r"<Picture \1>", prompt_value)
+                else:
+                    prompt_binding["value"] = re.sub(
+                        r"@image([1-9])\b",
+                        lambda match: "the supplied first frame" if match.group(1) == "1" else "the supplied last frame" if match.group(1) == "2" else "the supplied frame",
+                        prompt_value,
+                    )
         comfy.apply_bindings(workflow, bindings)
         if modo != "image":
             remove_empty_load_images(workflow)

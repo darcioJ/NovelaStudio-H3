@@ -30,6 +30,7 @@ import { api, mediaUrl } from './services/api'
 import type {
   Aba,
   Angulo,
+  Ativo,
   CalculoFrames,
   Entidade,
   HealthResponse,
@@ -59,6 +60,15 @@ interface UploadReference {
   isBlob: boolean
 }
 
+interface SceneEnqueueOptions {
+  references?: ReferenciaEscolhida[]
+  audioPath?: string
+  audioComfyName?: string
+  audioCalc?: CalculoFrames | null
+  useFirstReferenceAsFrame?: boolean
+  useSecondReferenceAsLastFrame?: boolean
+}
+
 function fromStorage(key: string): WorkflowConfig {
   try {
     const saved = localStorage.getItem(key)
@@ -76,6 +86,7 @@ export default function App() {
   const [aba, setAba] = useState<Aba>('i2v')
   const [cast, setCast] = useState<Entidade[]>([])
   const [locations, setLocations] = useState<Entidade[]>([])
+  const [assets, setAssets] = useState<Ativo[]>([])
   const [health, setHealth] = useState<HealthResponse | null>(null)
   const [toast, setToast] = useState('')
   const [jobs, setJobs] = useState<QueueJob[]>([])
@@ -133,6 +144,9 @@ export default function App() {
   const [sceneDescription, setSceneDescription] = useState('')
   const [sceneTakes, setSceneTakes] = useState<TakeRoteiro[]>([])
   const [sceneBusy, setSceneBusy] = useState(false)
+  const [directorAudioAssetId, setDirectorAudioAssetId] = useState('')
+  const [directorAudioComfyName, setDirectorAudioComfyName] = useState('')
+  const [directorAudioCalc, setDirectorAudioCalc] = useState<CalculoFrames | null>(null)
 
   const [entityKind, setEntityKind] = useState<'character' | 'location'>('character')
   const [editing, setEditing] = useState<Entidade | null>(null)
@@ -172,9 +186,10 @@ export default function App() {
 
   const refreshLibrary = useCallback(async () => {
     try {
-      const [characters, places] = await Promise.all([api.cast(), api.locations()])
+      const [characters, places, savedAssets] = await Promise.all([api.cast(), api.locations(), api.assets()])
       setCast(characters)
       setLocations(places)
+      setAssets(savedAssets)
     } catch (error) {
       notify(errorMessage(error))
     }
@@ -265,6 +280,7 @@ export default function App() {
   async function uploadFrame(file: File, isFinal = false) {
     try {
       const result = await api.upload(file)
+      void refreshLibrary()
       const comfyName = result.subfolder_comfyui ? `${result.subfolder_comfyui}/${result.nome_comfyui}` : result.nome_comfyui
       const preview = trackBlob(URL.createObjectURL(file))
       if (isFinal) {
@@ -278,6 +294,7 @@ export default function App() {
       }
       notify(isFinal ? 'Frame final enviado ao ComfyUI.' : 'Frame inicial enviado ao ComfyUI.')
     } catch (error) {
+      void refreshLibrary()
       notify(errorMessage(error))
     }
   }
@@ -295,6 +312,7 @@ export default function App() {
     }
     try {
       const result = await api.upload(file)
+      void refreshLibrary()
       const comfyName = result.subfolder_comfyui ? `${result.subfolder_comfyui}/${result.nome_comfyui}` : result.nome_comfyui
       const preview = trackBlob(URL.createObjectURL(file))
       setOmniUploads((current) => {
@@ -306,15 +324,16 @@ export default function App() {
       })
       notify(`Imagem enviada para @image${slot}.`)
     } catch (error) {
+      void refreshLibrary()
       notify(errorMessage(error))
     }
   }
 
-  async function prepareReferences(promptValue: string, includeUploads: boolean) {
+  async function prepareReferences(promptValue: string, includeUploads: boolean, references = chosenRefs) {
     let nextPrompt = promptValue
     let libraryRefs: ReferenciaAlocada[] = []
-    if (chosenRefs.length) {
-      const result = await api.allocate(chosenRefs, promptValue, includeAnchors)
+    if (references.length) {
+      const result = await api.allocate(references, promptValue, includeAnchors)
       libraryRefs = result.referencias
       nextPrompt = result.prompt
     }
@@ -354,6 +373,7 @@ export default function App() {
     setAudioBusy(true)
     try {
       const result = await api.upload(file)
+      void refreshLibrary()
       const calculated = await api.frames(result.arquivo_local, defaultFps, breathingRoom)
       setAudioPath(result.arquivo_local)
       setAudioComfyName(result.nome_comfyui)
@@ -387,6 +407,7 @@ export default function App() {
         margem_respiro_s: breathingRoom,
       })
       setAudioPath(result.arquivo_local)
+      void refreshLibrary()
       setAudioCalc(result.metadados)
       setAudioComfyName(result.nome_comfyui)
       setUseAudioDuration(true)
@@ -452,6 +473,9 @@ export default function App() {
     promptValue: string,
     refs: ReferenciaAlocada[],
     audioFrames?: CalculoFrames,
+    firstFrameValue = firstFrame,
+    lastFrameValue = lastFrame,
+    audioNameValue = audioComfyName,
   ) {
     const current = workflows[mode]
     const [width, height] = resolutionDimensions(resolucao, aspectRatio)
@@ -459,9 +483,9 @@ export default function App() {
       audioFrames && useAudioDuration ? audioFrames.total_frames : estimateManualFrames(duracao, defaultFps)
     const values: Record<string, unknown> = {
       prompt: promptValue,
-      first_frame: firstFrame,
-      last_frame: lastFrame || undefined,
-      audio: audioPath ? audioComfyName : undefined,
+      first_frame: firstFrameValue,
+      last_frame: lastFrameValue || undefined,
+      audio: audioNameValue || undefined,
       total_frames: mode === 'omni' ? omniFrames : estimateManualFrames(duracao, defaultFps),
       seed: seedValue,
       fps: defaultFps,
@@ -489,6 +513,7 @@ export default function App() {
     overrideSeed?: number,
     overrideTitle?: string,
     overrideProvider?: ProvedorVideo,
+    sceneOptions?: SceneEnqueueOptions,
   ) {
     const effectiveProvider = overrideProvider ?? (mode === 'image' ? 'comfyui_local' : provider)
     const activeWf = workflows[mode]
@@ -499,12 +524,15 @@ export default function App() {
     }
     let effectivePrompt = overridePrompt ?? (mode === 'image' ? imagePrompt : prompt)
     let refs = allocatedRefs
-    if (mode === 'omni' && (chosenRefs.length || Object.keys(omniUploads).length)) {
+    const referenceChoices = sceneOptions?.references ?? chosenRefs
+    const hasSceneReferences = sceneOptions?.references !== undefined
+    const shouldPrepareRefs = hasSceneReferences || (mode === 'omni' && (chosenRefs.length || Object.keys(omniUploads).length))
+    if (shouldPrepareRefs) {
       try {
-        const result = await prepareReferences(effectivePrompt, true)
+        const result = await prepareReferences(effectivePrompt, mode === 'omni' && !hasSceneReferences, referenceChoices)
         refs = result.referencias
         setAllocatedRefs(refs)
-        if (includeAnchors && chosenRefs.length) {
+        if (includeAnchors && referenceChoices.length) {
           effectivePrompt = result.prompt
           if (!overridePrompt) setPrompt(result.prompt)
         }
@@ -513,12 +541,21 @@ export default function App() {
         return
       }
     }
-    if (mode === 'i2v' && effectiveProvider === 'comfyui_local' && !firstFrame) {
+    const firstFrameValue = sceneOptions?.useFirstReferenceAsFrame
+      ? refs[0]?.comfy_valor || firstFrame
+      : firstFrame
+    const lastFrameValue = sceneOptions?.useSecondReferenceAsLastFrame
+      ? refs[1]?.comfy_valor || lastFrame
+      : lastFrame
+    const audioPathValue = sceneOptions?.audioPath ?? audioPath
+    const audioComfyNameValue = sceneOptions?.audioComfyName ?? audioComfyName
+    const audioFramesValue = sceneOptions?.audioCalc ?? audioCalc ?? undefined
+    if (mode === 'i2v' && effectiveProvider === 'comfyui_local' && !firstFrameValue) {
       notify('Envie um frame inicial antes de gerar I2V.')
       return
     }
     if (mode === 'omni' && effectiveProvider === 'comfyui_local') {
-      if (!effectivePrompt.trim() && refs.length === 0 && !audioPath) {
+      if (!effectivePrompt.trim() && refs.length === 0 && !audioPathValue) {
         notify('Informe ao menos um prompt, uma referência visual ou um áudio para gerar no Modo Omni.')
         return
       }
@@ -530,7 +567,7 @@ export default function App() {
       provider: effectiveProvider,
       titulo: overrideTitle,
       workflow: activeWf.workflow,
-      bindings: bindingsFor(mode, seedValue, effectivePrompt, refs, audioCalc || undefined),
+      bindings: bindingsFor(mode, seedValue, effectivePrompt, refs, audioFramesValue, firstFrameValue, lastFrameValue, audioComfyNameValue),
       capitulo,
       cena,
       seed: seedValue,
@@ -538,7 +575,7 @@ export default function App() {
       prompt_usado: effectivePrompt,
       fps: defaultFps,
       duracao_s: duracao,
-      usar_duracao_audio: Boolean(audioPath && useAudioDuration),
+      usar_duracao_audio: Boolean(audioPathValue && (sceneOptions?.audioPath ? true : useAudioDuration)),
       margem_respiro_s: breathingRoom,
       resolucao,
       aspect_ratio: aspectRatio,
@@ -550,7 +587,7 @@ export default function App() {
         angulo: ref.angulo,
         path: ref.path,
       })),
-      ...(mode === 'omni' && audioPath ? { audio_path: audioPath } : {}),
+      ...(mode === 'omni' && audioPathValue ? { audio_path: audioPathValue } : {}),
     }
 
     try {
@@ -638,12 +675,20 @@ export default function App() {
     }
     setSceneBusy(true)
     try {
-      const entities = [...cast, ...locations].map((item) => ({
-        id: item.id,
-        nome: item.nome,
-        prompt_ancora_en: item.prompt_ancora_en,
-      }))
-      const result = await api.breakScene(sceneDescription, entities, resolucao, aspectRatio)
+      const references = chosenRefs.map((ref, index) => {
+        const entity = ref.tipo === 'elenco'
+          ? cast.find((item) => item.id === ref.id)
+          : ref.tipo === 'locacao'
+            ? locations.find((item) => item.id === ref.id)
+            : assets.find((item) => item.id === ref.id)
+        return {
+          slot: `@image${index + 1}`,
+          tipo: ref.tipo,
+          nome: entity?.nome || 'Referência visual',
+          prompt_ancora_en: entity && 'prompt_ancora_en' in entity ? entity.prompt_ancora_en : entity && 'descricao' in entity ? entity.descricao : '',
+        }
+      })
+      const result = await api.breakScene(sceneDescription, references, resolucao, aspectRatio)
       setSceneTakes(result.takes)
       notify(`${result.takes.length} takes sugeridos. Revise antes de enviar à fila.`)
     } catch (error) {
@@ -653,11 +698,71 @@ export default function App() {
     }
   }
 
+  async function enqueueSceneTake(take: TakeRoteiro) {
+    const requestedMode: ModoWorkflow = take.tipo_workflow === 'Omni_Ref2VA_Audio'
+      ? 'omni'
+      : take.tipo_workflow === 'Text2Video'
+        ? 't2v'
+        : 'i2v'
+    const selectedPairs = take.referencias_sugeridas
+      .map((slot) => ({ slot, ref: chosenRefs[Number(slot.replace('@image', '')) - 1] }))
+      .filter((item): item is { slot: string; ref: ReferenciaEscolhida } => Boolean(item.ref))
+    const selectedByModel = selectedPairs.map((item) => item.ref)
+    const i2vReferenceLimit = take.tipo_workflow === 'I2V_FirstLastFrame' ? 2 : 1
+    const references = requestedMode === 'i2v'
+      ? (selectedByModel.length ? selectedByModel : chosenRefs).slice(0, i2vReferenceLimit)
+      : selectedByModel.length
+        ? selectedByModel
+        : requestedMode === 'omni' || (requestedMode === 't2v' && chosenRefs.length > 0)
+          ? chosenRefs
+          : []
+    const mode: ModoWorkflow = requestedMode === 't2v' && references.length > 0 ? 'omni' : requestedMode
+    const options: SceneEnqueueOptions = { references }
+    if (mode === 'i2v' && references.length) {
+      options.useFirstReferenceAsFrame = true
+      options.useSecondReferenceAsLastFrame = take.tipo_workflow === 'I2V_FirstLastFrame' && references.length > 1
+    }
+    if (mode === 'omni' && directorAudioAssetId && directorAudioCalc) {
+      const audioAsset = assets.find((asset) => asset.id === directorAudioAssetId)
+      if (audioAsset) {
+        options.audioPath = audioAsset.relative_path
+        options.audioComfyName = directorAudioComfyName
+        options.audioCalc = directorAudioCalc
+      }
+    }
+    const resolvedMode = mode === 'i2v' && !references.length && !firstFrame ? 'omni' : mode
+    if (resolvedMode !== mode) notify('Este take I2V não tinha frame inicial nem referência visual; foi encaminhado para o Modo Omni.')
+    const slotMap = new Map<string, string>()
+    selectedPairs.forEach((item) => {
+      const index = references.findIndex((ref) => ref === item.ref)
+      if (index >= 0) slotMap.set(item.slot, `@image${index + 1}`)
+    })
+    const remappedPrompt = take.prompt_visual.replace(/@image([1-9])\b/g, (tag) => slotMap.get(tag) || (selectedPairs.length ? 'referência visual' : tag))
+    const referenceNotes = resolvedMode === 'omni' ? references.map((ref, index) => {
+      const entity = ref.tipo === 'elenco'
+        ? cast.find((item) => item.id === ref.id)
+        : ref.tipo === 'locacao'
+          ? locations.find((item) => item.id === ref.id)
+          : assets.find((item) => item.id === ref.id)
+      const note = entity && 'prompt_ancora_en' in entity ? entity.prompt_ancora_en : entity && 'descricao' in entity ? entity.descricao : ''
+      return `@image${index + 1} é ${entity?.nome || 'referência visual'}${note ? `: ${note}` : ''}.`
+    }).join(' ') : ''
+    const promptForTake = referenceNotes && !/@image[1-9]\b/.test(remappedPrompt)
+      ? `${remappedPrompt.trim()} ${referenceNotes}`.trim()
+      : remappedPrompt
+    await enqueue(
+      resolvedMode,
+      promptForTake,
+      seed + take.ordem,
+      `Take ${take.ordem} · ${take.titulo}`,
+      undefined,
+      options,
+    )
+  }
+
   async function sendSceneBatch() {
     for (const take of [...sceneTakes].sort((a, b) => a.ordem - b.ordem)) {
-      const mode: ModoWorkflow =
-        take.tipo_workflow === 'Omni_Ref2VA_Audio' ? 'omni' : take.tipo_workflow === 'Text2Video' ? 't2v' : 'i2v'
-      await enqueue(mode, take.prompt_visual, seed + take.ordem, `Cena · Take ${String(take.ordem).padStart(2, '0')} · ${take.titulo}`)
+      await enqueueSceneTake(take)
     }
   }
 
@@ -710,6 +815,52 @@ export default function App() {
       notify(errorMessage(error))
     } finally {
       setSavingEntity(false)
+    }
+  }
+
+  async function uploadAsset(file: File) {
+    try {
+      const asset = await api.uploadAsset(file)
+      await refreshLibrary()
+      notify(`“${asset.nome}” foi guardado na Biblioteca de Ativos.`)
+    } catch (error) {
+      notify(errorMessage(error))
+    }
+  }
+
+  async function removeAsset(id: string) {
+    try {
+      await api.deleteAsset(id)
+      await refreshLibrary()
+      if (directorAudioAssetId === id) {
+        setDirectorAudioAssetId('')
+        setDirectorAudioComfyName('')
+        setDirectorAudioCalc(null)
+      }
+      notify('Ativo removido da biblioteca.')
+    } catch (error) {
+      notify(errorMessage(error))
+    }
+  }
+
+  async function selectDirectorAudio(id: string) {
+    setDirectorAudioAssetId(id)
+    setDirectorAudioComfyName('')
+    setDirectorAudioCalc(null)
+    if (!id) return
+    const asset = assets.find((item) => item.id === id)
+    if (!asset) return
+    try {
+      const [prepared, calculation] = await Promise.all([
+        api.prepareAssetAudio(asset.id),
+        api.frames(asset.relative_path, defaultFps, breathingRoom),
+      ])
+      setDirectorAudioComfyName(prepared.nome_comfyui)
+      setDirectorAudioCalc(calculation)
+      notify(`Áudio “${asset.nome}” pronto para takes Omni.`)
+    } catch (error) {
+      setDirectorAudioAssetId('')
+      notify(errorMessage(error))
     }
   }
 
@@ -773,7 +924,7 @@ export default function App() {
   }
 
   const moodRef = chosenRefs[0]
-  const moodboardImage = moodRef ? referencePreview(moodRef, cast, locations) : ''
+  const moodboardImage = moodRef ? referencePreview(moodRef, cast, locations, assets) : ''
   const unifiedOmniSlots = (() => {
     type UnifiedSlot = {
       slot: number
@@ -790,12 +941,15 @@ export default function App() {
     chosenRefs.forEach((ref) => {
       while (slots[next] && next <= 9) next += 1
       if (next <= 9) {
-        const entityList = ref.tipo === 'elenco' ? cast : locations
-        const entity = entityList.find((item) => item.id === ref.id)
+        const entity = ref.tipo === 'elenco'
+          ? cast.find((item) => item.id === ref.id)
+          : ref.tipo === 'locacao'
+            ? locations.find((item) => item.id === ref.id)
+            : assets.find((item) => item.id === ref.id)
         slots[next] = {
           slot: next,
           source: 'library',
-          previewUrl: referencePreview(ref, cast, locations),
+          previewUrl: referencePreview(ref, cast, locations, assets),
           label: entity?.nome || 'Referência',
           ref,
         }
@@ -1326,6 +1480,7 @@ export default function App() {
               <ReferencePicker
                 cast={cast}
                 locations={locations}
+                assets={assets}
                 selected={chosenRefs}
                 onToggle={toggleRef}
                 onAllocate={() => void allocate()}
@@ -1350,15 +1505,21 @@ export default function App() {
           setSceneTakes={setSceneTakes}
           castCount={cast.length}
           locationCount={locations.length}
+          cast={cast}
+          locations={locations}
+          assets={assets}
+          selectedReferences={chosenRefs}
+          onToggleReference={toggleRef}
+          selectedAudioAssetId={directorAudioAssetId}
+          onSelectAudioAsset={(id) => void selectDirectorAudio(id)}
+          audioDurationLabel={directorAudioCalc ? formatSeconds(directorAudioCalc.duracao_audio_s) : ''}
           resolucao={resolucao}
           aspectRatio={aspectRatio}
           busy={sceneBusy}
           onPlanScene={() => void planScene()}
           onSendBatch={() => void sendSceneBatch()}
           onEnqueueTake={(take) => {
-            const mode: ModoWorkflow =
-              take.tipo_workflow === 'Omni_Ref2VA_Audio' ? 'omni' : take.tipo_workflow === 'Text2Video' ? 't2v' : 'i2v'
-            void enqueue(mode, take.prompt_visual, seed + take.ordem, `Take ${take.ordem} · ${take.titulo}`)
+            void enqueueSceneTake(take)
           }}
         />
       )}
@@ -1388,6 +1549,7 @@ export default function App() {
           count={cast.length + locations.length}
           cast={cast}
           locations={locations}
+          assets={assets}
           kind={entityKind}
           setKind={setEntityKind}
           editing={editing}
@@ -1460,6 +1622,8 @@ export default function App() {
               notify(errorMessage(error))
             }
           }}
+          onUploadAsset={(file) => void uploadAsset(file)}
+          onDeleteAsset={(id) => void removeAsset(id)}
         />
       )}
 

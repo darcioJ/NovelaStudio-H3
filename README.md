@@ -8,6 +8,7 @@ Estúdio web em **Português (PT-BR)** para planejar e produzir takes de novela 
 - **Modo Diretor IA** (Gemini `gemini-helium`) com otimização não-destrutiva de prompts (botão explícito + diff) e decupagem em takes revisáveis/reordenáveis.
 - **Imagem sem Censura (Opcional)** (`P-H3-Image` / FLUX) com liberação automática de VRAM (`POST /free`) ao alternar perfis.
 - **Biblioteca de Elenco & Locações** persistente com 4 ângulos por personagem (`close`, `frente`, `perfil`, `costas`), fotos amplas de cenários e exclusão individual.
+- **Biblioteca de Ativos** persistente para imagens, áudios WAV/MP3 e vídeos MP4/MOV; uploads diretos, áudio ElevenLabs e frames gerados também entram no catálogo em `NOVELA_STORAGE_ROOT`.
 - **Fila assíncrona sequencial** persistida em SQLite (`GET/POST /api/queue`, cancelamento/interrupção) com progresso em tempo real via WebSocket (`/ws/queue`).
 - **Pipeline de áudio e FFmpeg**: leitura de duração `.wav`/`.mp3`, margem de respiro configurável, alinhamento ao grid MiniMax H3 (`17k + 5`), concatenação normalizada por cena (`POST /api/scenes/{cap}/{cena}/concat`), download `.mp4` e exportação `.zip`.
 - **ElevenLabs TTS/STS** e **fallbacks modulares em nuvem** (**Wan 3.0** / **Kling**).

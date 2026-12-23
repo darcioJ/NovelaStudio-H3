@@ -1,4 +1,5 @@
 import type {
+  Ativo,
   CalculoFrames,
   ConcatResult,
   Entidade,
@@ -35,6 +36,15 @@ export const api = {
   freeVram: () => request<{ status: string; mensagem: string }>('/comfyui/free', { method: 'POST' }),
   cast: () => request<Entidade[]>('/cast'),
   locations: () => request<Entidade[]>('/locations'),
+  assets: () => request<Ativo[]>('/assets'),
+  uploadAsset: (file: File) => {
+    const form = new FormData()
+    form.append('file', file)
+    return request<Ativo>('/assets', { method: 'POST', body: form })
+  },
+  deleteAsset: (id: string) => request<{ removido: boolean }>(`/assets/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  prepareAssetAudio: (id: string) =>
+    request<{ nome_comfyui: string }>(`/assets/${encodeURIComponent(id)}/prepare-audio`, { method: 'POST' }),
   takes: () => request<TakeSalvo[]>('/takes'),
   queueList: () => request<QueueJob[]>('/queue'),
   enqueueJob: (payload: Record<string, unknown>) => request<QueueJob>('/queue', json(payload)),

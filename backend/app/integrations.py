@@ -196,15 +196,24 @@ async def break_scene(
     from .schemas import SceneTake
 
     model_name = os.getenv("GEMINI_MODEL", GEMINI_MODEL)
+    available_slots = {
+        str(item.get("slot"))
+        for item in entities
+        if isinstance(item, dict) and isinstance(item.get("slot"), str)
+    }
     prompt = (
         "Divida a cena em takes cinematográficos editáveis. Retorne somente um array JSON conforme o schema "
         "com os campos: ordem, tipo_workflow, titulo, prompt_visual, fala_ptbr, personagem_falante, "
         "referencias_sugeridas (@image1..@image9), movimento (fixo/guan, baixo, medio, alto) e duracao_estimada_s. "
         "Em tipo_workflow, use exatamente um destes valores: I2V_FirstFrame, I2V_FirstLastFrame, "
         "Omni_Ref2VA_Audio ou Text2Video. Não use abreviações como i2v, omni ou t2v. "
+        "Use somente os slots listados nas referências disponíveis. I2V_FirstFrame precisa de uma referência visual, "
+        "I2V_FirstLastFrame precisa de duas referências visuais distintas, e Text2Video deve ser usado quando não houver "
+        "frame inicial. Omni_Ref2VA_Audio usa referências visuais e aceita áudio opcional. Inclua em referencias_sugeridas "
+        "todos os slots usados pelo take; sem referência, retorne []. A fala em fala_ptbr não substitui um arquivo de áudio. "
         "Não enfileire nem gere mídia. Falas devem permanecer em português brasileiro.\n"
         f"Resolução: {resolution}; proporção: {aspect_ratio}\n"
-        f"Entidades: {json.dumps(entities, ensure_ascii=False)}\nCena: {description}"
+        f"Referências disponíveis: {json.dumps(entities, ensure_ascii=False)}\nCena: {description}"
     )
 
     def request() -> str:
@@ -223,7 +232,24 @@ async def break_scene(
         decoded = json.loads(raw)
         if not isinstance(decoded, list):
             raise ValueError("A resposta esperada deve ser uma lista JSON de takes.")
-        return [SceneTake.model_validate(item).model_dump() for item in decoded]
+        allowed = available_slots
+        ordered_slots = [f"@image{i}" for i in range(1, 10) if f"@image{i}" in allowed]
+        takes: list[dict[str, Any]] = []
+        for item in decoded:
+            take = SceneTake.model_validate(item)
+            take.referencias_sugeridas = [slot for slot in take.referencias_sugeridas if slot in allowed]
+            # O Gemini às vezes escolhe I2V mas esquece de associar o frame.
+            # Vincula então os primeiros slots explicitamente escolhidos no Diretor.
+            if take.tipo_workflow == "I2V_FirstLastFrame" and len(ordered_slots) < 2:
+                take.tipo_workflow = "I2V_FirstFrame" if ordered_slots else "Text2Video"
+            if take.tipo_workflow == "I2V_FirstFrame" and not take.referencias_sugeridas and ordered_slots:
+                take.referencias_sugeridas = ordered_slots[:1]
+            elif take.tipo_workflow == "I2V_FirstLastFrame" and len(take.referencias_sugeridas) < 2:
+                take.referencias_sugeridas = ordered_slots[:2]
+            elif take.tipo_workflow == "Omni_Ref2VA_Audio" and not take.referencias_sugeridas and ordered_slots:
+                take.referencias_sugeridas = ordered_slots
+            takes.append(take.model_dump())
+        return takes
     except asyncio.TimeoutError as exc:
         raise RuntimeError("Tempo esgotado ao consultar o Gemini.") from exc
     except (json.JSONDecodeError, ValueError) as exc:

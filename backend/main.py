@@ -28,17 +28,21 @@ from app.config import (
 from app.integrations import break_scene, config_status, elevenlabs_audio, optimize_prompt, update_secrets
 from app.library import (
     clear_finished_jobs,
+    delete_asset,
     delete_entity,
     delete_take,
+    get_asset,
     get_entity,
     get_studio_settings,
     get_take,
     list_chapter_takes,
+    list_assets,
     list_entities,
     list_jobs,
     list_scene_takes,
     list_takes,
     prioritize_job,
+    save_asset,
     save_entity,
     update_take_meta,
 )
@@ -123,7 +127,7 @@ class LocationInput(BaseModel):
 
 
 class ReferenceChoice(BaseModel):
-    tipo: Literal["elenco", "locacao"]
+    tipo: Literal["elenco", "locacao", "ativo"]
     id: str
     angulo: Literal["close", "frente", "perfil", "costas"] | None = None
     indice_foto: int | None = Field(default=None, ge=0)
@@ -324,14 +328,39 @@ async def upload_media(file: UploadFile = File(...)) -> dict[str, str]:
                 503,
                 f"Não foi possível gravar áudio em {input_dir}; configure COMFYUI_INPUT_DIR: {exc}",
             ) from exc
+        asset = save_asset(
+            nome=Path(name).stem,
+            tipo="audio",
+            relative_path=path.relative_to(get_storage_root()).as_posix(),
+            mime_type="audio/wav" if suffix == ".wav" else "audio/mpeg",
+            tamanho_bytes=len(content),
+            comfy_name=target.name,
+        )
         return {
             "arquivo_local": str(path),
             "relative_path": path.relative_to(get_storage_root()).as_posix(),
             "nome_comfyui": target.name,
             "subfolder_comfyui": "",
             "tipo": "input",
+            "asset_id": asset["id"],
         }
     path = save_upload(f"{uuid4().hex}_{name}", content)
+    media_types = {
+        ".png": ("imagem", "image/png"),
+        ".jpg": ("imagem", "image/jpeg"),
+        ".jpeg": ("imagem", "image/jpeg"),
+        ".webp": ("imagem", "image/webp"),
+        ".mp4": ("video", "video/mp4"),
+        ".mov": ("video", "video/quicktime"),
+    }
+    asset_kind, mime_type = media_types[suffix]
+    asset = save_asset(
+        nome=Path(name).stem,
+        tipo=asset_kind,
+        relative_path=path.relative_to(get_storage_root()).as_posix(),
+        mime_type=mime_type,
+        tamanho_bytes=len(content),
+    )
     try:
         result = await comfy.upload(path)
     except ComfyUIError as exc:
@@ -341,7 +370,73 @@ async def upload_media(file: UploadFile = File(...)) -> dict[str, str]:
         "nome_comfyui": str(result.get("name", path.name)),
         "subfolder_comfyui": str(result.get("subfolder", "novelastudio")),
         "tipo": str(result.get("type", "input")),
+        "asset_id": asset["id"],
     }
+
+
+@app.get("/api/assets")
+def get_assets() -> list[dict[str, Any]]:
+    return list_assets()
+
+
+@app.post("/api/assets", status_code=201)
+async def create_asset(file: UploadFile = File(...)) -> dict[str, Any]:
+    original_name = Path(file.filename or "ativo").name
+    suffix = Path(original_name).suffix.lower()
+    types = {
+        ".png": ("imagem", "image/png", "Ativos/Imagens"),
+        ".jpg": ("imagem", "image/jpeg", "Ativos/Imagens"),
+        ".jpeg": ("imagem", "image/jpeg", "Ativos/Imagens"),
+        ".webp": ("imagem", "image/webp", "Ativos/Imagens"),
+        ".wav": ("audio", "audio/wav", "Áudios"),
+        ".mp3": ("audio", "audio/mpeg", "Áudios"),
+        ".mp4": ("video", "video/mp4", "Ativos/Vídeos"),
+        ".mov": ("video", "video/quicktime", "Ativos/Vídeos"),
+    }
+    if suffix not in types:
+        raise HTTPException(400, "Formato não suportado. Envie imagem, áudio WAV/MP3 ou vídeo MP4/MOV.")
+    content = await file.read()
+    if not content:
+        raise HTTPException(400, "O arquivo enviado está vazio.")
+    kind, mime_type, folder = types[suffix]
+    name = safe_filename(original_name)
+    relative = (Path(folder) / f"{uuid4().hex}_{name}").as_posix()
+    write_atomic(get_storage_root() / relative, content)
+    try:
+        return save_asset(
+            nome=Path(original_name).stem,
+            tipo=kind,
+            relative_path=relative,
+            mime_type=mime_type,
+            tamanho_bytes=len(content),
+        )
+    except Exception:
+        (get_storage_root() / relative).unlink(missing_ok=True)
+        raise
+
+
+@app.delete("/api/assets/{asset_id}")
+def remove_asset(asset_id: str) -> dict[str, bool]:
+    if not delete_asset(asset_id):
+        raise HTTPException(404, "Ativo não encontrado.")
+    return {"removido": True}
+
+
+@app.post("/api/assets/{asset_id}/prepare-audio")
+def prepare_asset_audio(asset_id: str) -> dict[str, str]:
+    asset = get_asset(asset_id)
+    if not asset:
+        raise HTTPException(404, "Ativo não encontrado.")
+    if asset["tipo"] != "audio":
+        raise HTTPException(422, "O ativo selecionado não é um áudio.")
+    source = _stored_path(asset["relative_path"])
+    input_dir = get_comfyui_input_dir()
+    target = input_dir / source.name
+    try:
+        write_atomic(target, source.read_bytes())
+    except OSError as exc:
+        raise HTTPException(503, f"Não foi possível preparar o áudio no input do ComfyUI: {exc}") from exc
+    return {"nome_comfyui": target.name}
 
 
 @app.get("/api/cast")
@@ -602,15 +697,29 @@ async def allocate_references(payload: ReferenceAllocation) -> dict[str, Any]:
     paths: set[str] = set()
     storage = get_storage_root()
     for ref in payload.referencias:
-        kind = "character" if ref.tipo == "elenco" else "location"
-        entity = get_entity(kind, ref.id)
-        if not entity:
-            raise HTTPException(404, f"Referência {ref.id} não encontrada.")
-        if kind == "character":
+        if ref.tipo == "ativo":
+            asset = get_asset(ref.id)
+            if not asset:
+                raise HTTPException(404, f"Ativo {ref.id} não encontrado.")
+            if asset["tipo"] != "imagem":
+                raise HTTPException(422, f"O ativo {asset['nome']} não é uma imagem de referência.")
+            entity = {
+                "id": asset["id"],
+                "nome": asset["nome"],
+                "prompt_ancora_en": asset.get("descricao", ""),
+            }
+            angle = None
+            path = asset["relative_path"]
+        else:
+            kind = "character" if ref.tipo == "elenco" else "location"
+            entity = get_entity(kind, ref.id)
+            if not entity:
+                raise HTTPException(404, f"Referência {ref.id} não encontrada.")
+        if ref.tipo == "elenco":
             photos = entity["fotos"]
             angle = ref.angulo or ("close" if "close" in photos else next(iter(photos), None))
             path = photos.get(angle) if angle else None
-        else:
+        elif ref.tipo == "locacao":
             angle = None
             photo_index = ref.indice_foto or 0
             path = entity["fotos"][photo_index] if photo_index < len(entity["fotos"]) else None
@@ -620,8 +729,13 @@ async def allocate_references(payload: ReferenceAllocation) -> dict[str, Any]:
             raise HTTPException(422, f"A mesma foto foi selecionada mais de uma vez: {path}.")
         paths.add(path)
         slot = f"@image{len(chosen) + 1}"
+        # Fotos de elenco/locações repetem nomes como close.jpg e ref_01.jpg.
+        # Separe cada ficha em uma pasta própria no ComfyUI para impedir que
+        # uma referência sobrescreva outra e os takes usem a imagem errada.
+        reference_key = re.sub(r"[^A-Za-z0-9_-]", "_", str(entity["id"]))
+        reference_subfolder = f"novelastudio/references/{reference_key}"
         try:
-            uploaded = await comfy.upload(storage / path)
+            uploaded = await comfy.upload(storage / path, subfolder=reference_subfolder)
         except (ComfyUIError, OSError) as exc:
             raise HTTPException(502, f"Não foi possível preparar a referência {entity['nome']} no ComfyUI: {exc}") from exc
         subfolder = str(uploaded.get("subfolder", ""))
@@ -781,10 +895,20 @@ async def generate_elevenlabs_audio(payload: ElevenLabsRequest) -> dict[str, Any
                 503,
                 f"Áudio gerado, mas não foi sincronizado ao ComfyUI; configure COMFYUI_INPUT_DIR: {exc}",
             ) from exc
+        asset = save_asset(
+            nome=payload.texto.strip()[:72] if payload.texto else destination.stem,
+            tipo="audio",
+            relative_path=destination.relative_to(get_storage_root()).as_posix(),
+            mime_type="audio/mpeg",
+            tamanho_bytes=destination.stat().st_size,
+            comfy_name=synced.name,
+            descricao=f"Áudio ElevenLabs · {payload.modo}",
+        )
         return {
             **result,
             "relative_path": destination.relative_to(get_storage_root()).as_posix(),
             "nome_comfyui": synced.name,
+            "asset": asset,
         }
     except (RuntimeError, ValueError) as exc:
         raise HTTPException(502 if isinstance(exc, RuntimeError) else 422, str(exc)) from exc
