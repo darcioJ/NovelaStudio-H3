@@ -1,0 +1,25 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+
+# Dados e arquivos locais
+data/
+backend/data/
+*.db
+*.db-journal
+*.tmp
+.env
+.env.*
+!.env.example
+
+# Frontend gerado
+frontend/node_modules/
+frontend/dist/
+frontend/.vite/
+frontend/*.tsbuildinfo
+
+# Sistema operacional e editor
+.DS_Store
